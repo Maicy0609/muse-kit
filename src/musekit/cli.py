@@ -236,6 +236,8 @@ def cmd_mail(args: argparse.Namespace) -> int:
         with Inbox(
             settings.gmail_user,
             settings.gmail_password,
+            host=settings.imap_host,
+            port=settings.imap_port,
             proxy=settings.local_proxy,
         ) as inbox:
             if args.wait:
@@ -269,6 +271,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
         log(
             f"[cfg] 收信邮箱: {settings.gmail_user or '(未配置)'} | "
+            f"IMAP: {settings.imap_host}:{settings.imap_port} | "
             f"转发域名: {settings.mail_domain or '(未配置)'}"
         )
         if settings.gmail_user and settings.gmail_password:
@@ -276,6 +279,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 with Inbox(
                     settings.gmail_user,
                     settings.gmail_password,
+                    host=settings.imap_host,
+                    port=settings.imap_port,
                     proxy=settings.local_proxy,
                 ) as inbox:
                     recent = inbox.recent(1)

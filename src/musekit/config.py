@@ -83,6 +83,9 @@ class Settings:
             mail_domain=os.environ.get("MAIL_DOMAIN", "").strip(),
             local_proxy=None if proxy_raw is None else proxy_raw.strip(),
             fp_src=cls._find_fp_src(),
+            imap_host=os.environ.get("MAIL_IMAP_HOST", "imap.gmail.com").strip()
+            or "imap.gmail.com",
+            imap_port=int(os.environ.get("MAIL_IMAP_PORT", "993") or 993),
             headless=_flag("MUSEKIT_HEADLESS"),
         )
 

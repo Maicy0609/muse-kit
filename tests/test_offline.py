@@ -58,6 +58,22 @@ def test_settings_random_address_is_unique_enough() -> None:
     assert all(len(address.split("@")[0]) == 10 for address in addresses)
 
 
+def test_settings_imap_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAIL_IMAP_HOST", "mail.example.test")
+    monkeypatch.setenv("MAIL_IMAP_PORT", "143")
+    settings = Settings.from_env()
+    assert settings.imap_host == "mail.example.test"
+    assert settings.imap_port == 143
+
+
+def test_settings_imap_defaults_to_gmail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MAIL_IMAP_HOST", raising=False)
+    monkeypatch.delenv("MAIL_IMAP_PORT", raising=False)
+    settings = Settings.from_env()
+    assert settings.imap_host == "imap.gmail.com"
+    assert settings.imap_port == 993
+
+
 def test_settings_ensure_mail_rejects_empty() -> None:
     with pytest.raises(SystemExit):
         Settings().ensure_mail()
