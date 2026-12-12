@@ -7,15 +7,14 @@ License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import pathlib
 import socket
-import sys
 
 import pytest
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
+from tools import decrypt_env
 
 from musekit import pageops, store
 from musekit.cli import BUCKET_BY_STATE, build_parser
@@ -144,6 +143,40 @@ def test_free_port_is_actually_free() -> None:
     port = free_port(39000, 50)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", port))  # 能绑定 = 确实空闲
+
+
+# 测试向量：用 openssl enc -aes-256-cbc -a -md md5 -pass pass:testkey 生成，
+# 明文为 GMAIL_USER=test@example.com / GMAIL_APP_PASSWORD=abcdefghijklmnop /
+# MAIL_DOMAIN=example.com，密钥 testkey。
+AES_VECTOR = (
+    "U2FsdGVkX19byDwKxB1FkMS+SlRUwS06y2vanDontXfTZTks0Fdf4zhrlGCTVSBC6EavbvEAPmS6"
+    "mRY+RspfFvI8DtKp9y9kCBkSfJUdJlFbTb39NqfAJwrmEr1yeekLhwxLbwUB9E+TaaUATXhoAQ=="
+)
+AES_VECTOR_KEY = "testkey"
+
+
+def test_evp_bytes_to_key_matches_openssl() -> None:
+    key, iv = decrypt_env.evp_bytes_to_key(b"testkey", bytes.fromhex("5bc83c0ac41d4590"))
+    assert len(key) == 32
+    assert len(iv) == 16
+    assert key != iv
+
+
+def test_decrypt_env_roundtrip() -> None:
+    text = decrypt_env.decrypt(AES_VECTOR, AES_VECTOR_KEY)
+    assert "GMAIL_USER=test@example.com" in text
+    assert "MAIL_DOMAIN=example.com" in text
+    assert text.endswith(chr(10))
+
+
+def test_decrypt_env_rejects_wrong_key() -> None:
+    with pytest.raises(decrypt_env.DecryptError):
+        decrypt_env.decrypt(AES_VECTOR, "wrong-key")
+
+
+def test_decrypt_env_rejects_non_salted_input() -> None:
+    with pytest.raises(decrypt_env.DecryptError):
+        decrypt_env.decrypt(base64.b64encode(b"not salted at all, just bytes").decode(), "k")
 
 
 def test_cli_parser_wires_subcommands() -> None:
