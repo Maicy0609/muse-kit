@@ -47,7 +47,10 @@ WAITLIST_RE = re.compile(
     re.I,
 )
 RISK_RE = re.compile(
-    r"something went wrong|connection error|try again|出错了|连接错误|请重试", re.I
+    r"something went wrong|connection error|try again|"
+    r"can't create a new account right now|cannot create a new account right now|"
+    r"出错了|连接错误|请重试|暂时无法创建账户",
+    re.I,
 )
 
 Scope = Frame | Page

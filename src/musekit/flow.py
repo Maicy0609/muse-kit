@@ -250,6 +250,10 @@ class MuseFlow:
             return "failed"
         ops.click_human(page, button)
         self._say(f"[profile] 已提交 {first} {last} / {year}-{month}-{day}")
+        page.wait_for_timeout(4000)
+        if ops.RISK_RE.search(self._text(page)):
+            self._say("[profile] 提交后出现风控提示（拒绝新建账号）")
+            return "risk"
         return "profile"
 
     def _pick_name(self) -> tuple[str, str]:
@@ -372,9 +376,21 @@ class MuseFlow:
             if stage == "failed":
                 shot = ops.screenshot(page, "profile_fail")
                 return self._outcome("failed", "资料页没填成", str(shot) if shot else "")
+            if stage == "risk":
+                shot = ops.screenshot(page, "risk_new_account")
+                log_failure("profile", "risk_control", email=self.email)
+                return self._outcome(
+                    "risk", "服务端拒绝新建账号（风控）", str(shot) if shot else ""
+                )
 
             self.accept_consent(page)
-            outcome = self.verify_app(page)
+            try:
+                outcome = self.verify_app(page)
+            except Exception as exc:  # noqa: BLE001 - 页面崩溃不该抛栈
+                self._say(f"[verify] 页面异常：{type(exc).__name__}: {exc}"[:160])
+                shot = ops.screenshot(page, "page_crashed")
+                log_failure("verify", "page_crashed", email=self.email, detail=str(exc))
+                return self._outcome("failed", "页面崩溃", str(shot) if shot else "")
             shot = ops.screenshot(page, f"app_{outcome.state}")
             outcome.screenshot = str(shot) if shot else ""
             self._say(f"[result] {outcome.state}（{time.monotonic() - started:.0f}s）")
