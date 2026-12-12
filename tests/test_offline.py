@@ -1,0 +1,153 @@
+"""离线单元测试（不联网、不开浏览器）。
+
+License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
+
+运行：python -m pytest tests -q
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import socket
+import sys
+
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
+
+from musekit import pageops, store
+from musekit.cli import BUCKET_BY_STATE, build_parser
+from musekit.config import Settings, load_env_file
+from musekit.mailer import extract_code
+from musekit.netip import detect_proxy, free_port
+
+
+def test_extract_code_variants() -> None:
+    assert extract_code("Your confirmation code 596626 thanks") == "596626"
+    assert extract_code("<p>验证码：<b>246751</b></p>") == "246751"
+    assert extract_code("Use code 989623 to log in") == "989623"
+    assert extract_code("no digits here") is None
+    assert extract_code("ref 4821 end") == "4821"
+
+
+def test_state_patterns() -> None:
+    assert pageops.WAITLIST_RE.search("Join the waitlist")
+    assert pageops.WAITLIST_RE.search("isn't available in your country")
+    assert pageops.WAITLIST_RE.search("你所在的地区暂不支持")
+    assert pageops.RISK_RE.search("Something went wrong")
+    assert pageops.RISK_RE.search("Connection error")
+    assert pageops.CONSENT_RE.search("Continue with your Meta Account")
+    assert not pageops.WAITLIST_RE.search("Hi Sarah, I can help take tasks off your plate")
+    assert not pageops.RISK_RE.search("Get started with Muse")
+
+
+def test_continue_button_regex_is_locale_agnostic() -> None:
+    for label in ("Continue", "继续", "Next", "下一步", "Continuar"):
+        assert pageops.CONTINUE_RE.match(label), label
+    assert not pageops.CONTINUE_RE.match("Create new account")
+    assert pageops.CONFIRM_RE.match("确认")
+
+
+def test_settings_random_address_is_unique_enough() -> None:
+    settings = Settings(mail_domain="example.org")
+    addresses = {settings.random_address() for _ in range(50)}
+    assert len(addresses) == 50
+    assert all(address.endswith("@example.org") for address in addresses)
+    assert all(len(address.split("@")[0]) == 10 for address in addresses)
+
+
+def test_settings_ensure_mail_rejects_empty() -> None:
+    with pytest.raises(SystemExit):
+        Settings().ensure_mail()
+    Settings(gmail_user="a@b.c", gmail_password="x").ensure_mail()
+
+
+def test_load_env_file_does_not_override(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / ".env"
+    env.write_text("MUSEKIT_TEST_KEY=from-file\n", encoding="utf-8")
+    monkeypatch.setenv("MUSEKIT_TEST_KEY", "from-env")
+    parsed = load_env_file(env)
+    assert parsed["MUSEKIT_TEST_KEY"] == "from-file"
+    assert os.environ["MUSEKIT_TEST_KEY"] == "from-env"  # 已有环境变量优先
+
+
+def test_load_env_file_tolerates_missing_and_junk(tmp_path: pathlib.Path) -> None:
+    assert load_env_file(tmp_path / "nope.env") == {}
+    env = tmp_path / ".env"
+    env.write_text("# 注释\n\n没有等号的行\nA=1\nB=2\n", encoding="utf-8")
+    parsed = load_env_file(env)
+    assert parsed == {"A": "1", "B": "2"}
+
+
+def test_store_dedupes_and_leaves_no_lock(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(store, "ensure_dirs", lambda: None)
+    path, count, created = store.save_record("accounts", {"email": "a@x.com", "status": "usable"})
+    assert created and count == 1
+    _, count, created = store.save_record("accounts", {"email": "A@x.com", "status": "waitlist"})
+    assert not created and count == 1
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    assert rows[0]["status"] == "waitlist"  # 同邮箱更新而不是追加
+    assert not list(tmp_path.glob("*.lock"))  # 锁文件要清掉
+
+
+def test_store_keeps_distinct_emails(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(store, "ensure_dirs", lambda: None)
+    store.save_record("accounts", {"email": "a@x.com"})
+    _, count, created = store.save_record("accounts", {"email": "b@x.com"})
+    assert created and count == 2
+
+
+def test_failure_log_is_jsonl(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(store, "ensure_dirs", lambda: None)
+    store.log_failure("app", "risk_control", email="a@x.com", detail="Something went wrong")
+    lines = (tmp_path / "failures.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["reason"] == "risk_control"
+    assert row["email"] == "a@x.com"
+    assert row["stage"] == "app"
+
+
+def test_proxy_detection_respects_explicit_value() -> None:
+    assert detect_proxy("") == ""  # 明说不用代理
+    assert detect_proxy("127.0.0.1:1081") == "127.0.0.1:1081"
+
+
+def test_free_port_is_actually_free() -> None:
+    port = free_port(39000, 50)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))  # 能绑定 = 确实空闲
+
+
+def test_cli_parser_wires_subcommands() -> None:
+    parser = build_parser()
+    register = parser.parse_args(["register", "--rounds", "2", "--stop-after", "1"])
+    assert register.rounds == 2
+    assert register.stop_after == 1
+    assert register.login == ""
+    assert callable(register.func)
+
+    verify = parser.parse_args(["verify", "--email", "a@x.com"])
+    assert verify.email == "a@x.com"
+
+    mail = parser.parse_args(["mail", "--wait", "a@x.com", "--timeout", "30"])
+    assert mail.wait == "a@x.com"
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([])  # 子命令必填
+
+
+def test_cli_buckets_only_count_success_states() -> None:
+    assert BUCKET_BY_STATE == {"usable": "accounts", "waitlist": "waitlist"}
+    assert "risk" not in BUCKET_BY_STATE

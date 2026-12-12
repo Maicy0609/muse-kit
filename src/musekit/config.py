@@ -1,0 +1,110 @@
+"""musekit — 配置与全局常量。
+
+License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
+
+本模块只做三件事：定位项目目录、读 .env、把散落的环境变量收敛成一个 Settings 对象。
+不联网、不导入 playwright，方便被测试单独导入。
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import random
+import string
+from dataclasses import dataclass, field
+
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
+DATA_DIR = PROJECT_ROOT / "data"
+LOG_DIR = PROJECT_ROOT / "logs"
+SHOT_DIR = LOG_DIR / "shots"
+PROFILE_DIR = PROJECT_ROOT / "profiles"
+
+
+def load_env_file(path: pathlib.Path | None = None) -> dict[str, str]:
+    """把 .env 读进 os.environ（不覆盖已存在的环境变量），并返回解析出的键值。"""
+    env_path = path or (PROJECT_ROOT / ".env")
+    parsed: dict[str, str] = {}
+    if not env_path.exists():
+        return parsed
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        parsed[key] = value
+        os.environ.setdefault(key, value)
+    return parsed
+
+
+def _flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(slots=True)
+class Settings:
+    """运行期配置。所有字段都有安全默认值，缺少邮箱配置时由调用方报错。"""
+
+    gmail_user: str = ""
+    gmail_password: str = ""
+    mail_domain: str = ""
+    local_proxy: str | None = None  # None = 自动探测；"" = 不探测
+    fp_src: str = ""
+    headless: bool = False
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
+    extra: dict[str, str] = field(default_factory=dict)
+
+    @staticmethod
+    def _find_fp_src() -> str:
+        """优先环境变量；否则去项目同级目录找 tiny-py-fpbroser（不用改 .env 也能用上指纹）。"""
+        env = os.environ.get("FPBROWSER_SRC", "").strip()
+        if env:
+            return env
+        for candidate in (
+            PROJECT_ROOT.parent / "tiny-py-fpbroser" / "src",
+            PROJECT_ROOT / "vendor" / "tiny-py-fpbroser" / "src",
+        ):
+            if (candidate / "fingerprint.py").exists():
+                return str(candidate)
+        return ""
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        load_env_file()
+        proxy_raw = os.environ.get("LOCAL_HTTP_PROXY")
+        return cls(
+            gmail_user=os.environ.get("GMAIL_USER", "").strip(),
+            gmail_password=os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", ""),
+            mail_domain=os.environ.get("MAIL_DOMAIN", "").strip(),
+            local_proxy=None if proxy_raw is None else proxy_raw.strip(),
+            fp_src=cls._find_fp_src(),
+            headless=_flag("MUSEKIT_HEADLESS"),
+        )
+
+    def ensure_mail(self) -> None:
+        missing = [
+            k
+            for k, v in (
+                ("GMAIL_USER", self.gmail_user),
+                ("GMAIL_APP_PASSWORD", self.gmail_password),
+            )
+            if not v
+        ]
+        if missing:
+            raise SystemExit(f"缺少 {', '.join(missing)}；请先按 .env.example 填好 .env")
+
+    def random_address(self) -> str:
+        head = random.choice(string.ascii_lowercase)
+        head += "".join(random.choices(string.ascii_lowercase + string.digits, k=9))
+        domain = self.mail_domain or "example.com"
+        return f"{head}@{domain}"
+
+
+def ensure_dirs() -> None:
+    for directory in (DATA_DIR, LOG_DIR, SHOT_DIR, PROFILE_DIR):
+        directory.mkdir(parents=True, exist_ok=True)

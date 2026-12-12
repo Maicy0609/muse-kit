@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "musekit"
+version = "2.0.0"
+description = "Muse account workflow helper: fingerprint profiles, OTP mail reading, usability checks"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "CC-BY-NC-SA-4.0" }
+authors = [{ name = "musekit contributors" }]
+dependencies = ["playwright>=1.40"]
+
+[project.scripts]
+musekit = "musekit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+musekit = ["py.typed"]
+
+# ---- 类型检查：mypy strict ----------------------------------------------
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src", "tests"]
+warn_unreachable = true
+show_error_codes = true
+show_column_numbers = true
+pretty = true
+disallow_any_unimported = false
+# 可选依赖 tiny-py-fpbroser 是动态导入的外部源码，单独放宽
+[[tool.mypy.overrides]]
+module = ["config", "fingerprint", "profiles", "browser", "console", "dnscheck"]
+ignore_missing_imports = true
+
+# ---- 风格检查：ruff ----------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+output-format = "concise"
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",      # pycodestyle / pyflakes
+    "I",                # import 排序
+    "N",                # 命名
+    "UP",               # 现代语法
+    "B",                # bugbear
+    "BLE",              # 盲捕裸 except 要显式说明
+    "A",                # 内置名遮蔽
+    "C4",               # comprehension
+    "SIM",              # 可简化
+    "RET",              # return 一致
+    "PTH",              # pathlib 优先
+    "RUF",              # ruff 自有规则
+    "PL",               # pylint 子集
+]
+ignore = [
+    # 项目文档/提示语是中文，全角标点在中文里是正确写法，不算"易混淆字符"
+    "RUF001", "RUF002", "RUF003",
+    "PLR0913",          # 参数多（构造器/CLI 转发不可避免）
+    "PLR0912",          # 分支多（状态机）
+    "PLR0915",          # 语句多（流程函数）
+    "PLR2004",          # 魔法数字（秒数、位数这类很直观）
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ARG001", "ARG002", "S101"]
+# 可选依赖 tiny-py-fpbroser 是扁平模块，必须等 sys.path 生效后再导入
+"src/musekit/browser.py" = ["PLC0415"]
+
+[tool.ruff.lint.pylint]
+max-args = 8
+max-branches = 15
+max-statements = 60

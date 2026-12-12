@@ -1,0 +1,204 @@
+"""musekit — 页面原子操作与状态判定。
+
+License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
+
+这些函数都刻意写成"语言无关 + 失败不抛"：
+Muse 的页面会跟着账号地区切换语言，只认英文 `Continue` 或只认某个 class 都会翻车。
+判定状态时优先看**控件是否存在**（输入框、输入区），而不是只看文案。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from playwright.sync_api import Frame, Locator, Page
+
+from .config import SHOT_DIR
+
+EMAIL_INPUTS = (
+    'input[placeholder*="Mobile number or email" i]',
+    'input[placeholder*="手机号或邮箱"]',
+    'input[autocomplete="username"]',
+    'input[type="email"]',
+)
+CODE_INPUTS = (
+    'input[autocomplete="one-time-code"]',
+    'input[inputmode="numeric"]',
+    'input[aria-label*="code" i]',
+)
+FIRST_NAME = ('input[aria-label="First name"]', 'input[placeholder="First name"]')
+LAST_NAME = ('input[aria-label="Last name"]', 'input[placeholder="Last name"]')
+BIRTH = ('[aria-label="Month"]', '[aria-label="Day"]', '[aria-label="Year"]')
+COMPOSER = ("textarea", '[contenteditable="true"]', 'input[placeholder*="Message" i]')
+
+CONTINUE_RE = re.compile(r"^(continue|继续|next|下一步|continuar|continuer|weiter)$", re.I)
+CONFIRM_RE = re.compile(r"^(confirm|确认|continue|继续|submit|提交)$", re.I)
+CONSENT_RE = re.compile(
+    r"get started with muse|by continuing, you agree|found a meta account|"
+    r"continue with your meta account|开始使用|同意",
+    re.I,
+)
+WAITLIST_RE = re.compile(
+    r"join the waitlist|waitlist|候补名单|isn't available in your country|"
+    r"not available in your country|地区暂不支持",
+    re.I,
+)
+RISK_RE = re.compile(
+    r"something went wrong|connection error|try again|出错了|连接错误|请重试", re.I
+)
+
+Scope = Frame | Page
+
+
+def text_of(scope: Scope) -> str:
+    try:
+        return " ".join((scope.inner_text("body") or "").split())
+    except Exception:  # noqa: BLE001 - 页面可能在跳转中
+        return ""
+
+
+def has_any(scope: Scope, selectors: tuple[str, ...]) -> bool:
+    for selector in selectors:
+        try:
+            locator = scope.locator(selector).first
+            if locator.count() and locator.is_visible():
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def first_visible(scope: Scope, selectors: tuple[str, ...]) -> Locator | None:
+    for selector in selectors:
+        try:
+            locator = scope.locator(selector).first
+            if locator.count() and locator.is_visible():
+                return locator
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def button_matching(scope: Scope, pattern: re.Pattern[str], limit: int = 30) -> Locator | None:
+    """按文案找可点元素（button 或 role=button），返回第一个可见的。"""
+    try:
+        candidates = scope.locator("button, [role=button]")
+        count = min(candidates.count(), limit)
+    except Exception:  # noqa: BLE001
+        return None
+    for index in range(count):
+        element = candidates.nth(index)
+        try:
+            label = (element.inner_text() or "").strip()
+            if label and pattern.match(label) and element.is_visible():
+                return element
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def click_human(page: Page, element: Locator) -> bool:
+    """用鼠标点元素中心；拿不到坐标时退回 force click。"""
+    try:
+        box = element.bounding_box()
+        if box and box["width"]:
+            center_x = box["x"] + box["width"] * 0.5
+            center_y = box["y"] + box["height"] * 0.5
+            page.mouse.move(center_x, center_y, steps=8)
+            page.wait_for_timeout(80)
+            page.mouse.click(center_x, center_y)
+            return True
+        element.click(force=True, timeout=3000)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def clear_field(page: Page, locator: Locator) -> None:
+    try:
+        locator.click()
+        page.keyboard.press("Escape")
+        page.keyboard.press("Control+A")
+        page.keyboard.press("Delete")
+        page.wait_for_timeout(80)
+        for _ in range(3):
+            if not locator.input_value():
+                return
+            page.keyboard.press("Backspace")
+            page.wait_for_timeout(30)
+        locator.fill("")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def type_verified(
+    page: Page,
+    locator: Locator,
+    value: str,
+    *,
+    rounds: int = 4,
+    delay_ms: int = 60,
+    log: Callable[[str], None] = lambda _m: None,
+) -> bool:
+    """逐字输入并逐字回读校验。
+
+    这套页面上的 React 输入框会"吞字"或重排字符，一次性 fill/type 经常变成乱序，
+    所以每个字符都读回来比对，不对就整段重来。
+    """
+    for attempt in range(1, rounds + 1):
+        clear_field(page, locator)
+        broken = False
+        for index, char in enumerate(value):
+            page.keyboard.type(char, delay=0)
+            page.wait_for_timeout(delay_ms)
+            if locator.input_value() != value[: index + 1]:
+                broken = True
+                break
+        if not broken and locator.input_value() == value:
+            return True
+        log(f"[input] 第{attempt}轮校验失败，重来（当前 {locator.input_value()!r}）")
+        page.wait_for_timeout(400)
+    return False
+
+
+def wait_until(
+    page: Page,
+    predicate: Callable[[], bool],
+    timeout: float,
+    *,
+    interval: float = 1.5,
+    log: Callable[[str], None] = lambda _m: None,
+    label: str = "条件",
+) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        page.wait_for_timeout(interval * 1000)
+    log(f"[wait] {label} 超时（{timeout:.0f}s）")
+    return False
+
+
+def screenshot(page: Page, name: str) -> Path | None:
+    SHOT_DIR.mkdir(parents=True, exist_ok=True)
+    path = SHOT_DIR / f"{time.strftime('%H%M%S')}_{name}.png"
+    try:
+        page.screenshot(path=str(path))
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def current_scope(page: Page) -> Scope:
+    """Muse 要么是顶层页面（直连），要么嵌在网页代理的 iframe 里，两种都要认。"""
+    for frame in page.frames:
+        url = frame.url or ""
+        if "/service/" in url and "muse.ai" in url:
+            return frame
+    return page.main_frame
