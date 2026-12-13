@@ -21,7 +21,12 @@ from .config import SHOT_DIR
 
 EMAIL_INPUTS = (
     'input[placeholder*="Mobile number or email" i]',
+    # 简体 / 繁体 / 港版文案
     'input[placeholder*="手机号或邮箱"]',
+    'input[placeholder*="手機號碼或電郵地址"]',
+    'input[placeholder*="手机号码或电邮"]',
+    'input[placeholder*="郵箱"]',
+    'input[placeholder*="邮箱"]',
     'input[autocomplete="username"]',
     'input[type="email"]',
 )
@@ -33,29 +38,33 @@ CODE_INPUTS = (
 FIRST_NAME = ('input[aria-label="First name"]', 'input[placeholder="First name"]')
 LAST_NAME = ('input[aria-label="Last name"]', 'input[placeholder="Last name"]')
 BIRTH = ('[aria-label="Month"]', '[aria-label="Day"]', '[aria-label="Year"]')
+BIRTH_LABELS = {"month": ("Month", "月", "月份"), "day": ("Day", "日"), "year": ("Year", "年")}
 COMPOSER = ("textarea", '[contenteditable="true"]', 'input[placeholder*="Message" i]')
 
-CONTINUE_RE = re.compile(r"^(continue|继续|next|下一步|continuar|continuer|weiter)$", re.I)
-CONFIRM_RE = re.compile(r"^(confirm|确认|continue|继续|submit|提交)$", re.I)
+CONTINUE_RE = re.compile(
+    r"^(continue|继续|繼續|next|下一步|繼續下一步|continuar|continuer|weiter)$", re.I
+)
+CONFIRM_RE = re.compile(r"^(confirm|确认|確認|continue|继续|繼續|submit|提交)$", re.I)
 CONSENT_RE = re.compile(
     r"get started with muse|by continuing, you agree|found a meta account|"
-    r"continue with your meta account|开始使用|同意",
+    r"continue with your meta account|开始使用|開始使用|同意",
     re.I,
 )
 WAITLIST_RE = re.compile(
-    r"join the waitlist|waitlist|候补名单|isn't available in your country|"
-    r"not available in your country|地区暂不支持",
+    r"join the waitlist|waitlist|候补名单|候補名單|isn't available in your country|"
+    r"not available in your country|地区暂不支持|地區暫不支援|尚未在您所在的國家",
     re.I,
 )
 ALREADY_RE = re.compile(
     r"this email is already connected to an account|already connected to an account|"
-    r"此邮箱已关联|该邮箱已关联",
+    r"此邮箱已关联|该邮箱已关联|此電郵已連結|此電子郵件已連結|已連結至帳戶",
     re.I,
 )
 RISK_RE = re.compile(
     r"something went wrong|connection error|try again|"
     r"can't create a new account right now|cannot create a new account right now|"
-    r"出错了|连接错误|请重试|暂时无法创建账户",
+    r"出错了|出錯了|连接错误|連線錯誤|请重试|請重試|暂时无法创建账户|暫時無法建立帳戶|"
+    r"發生錯誤|发生错误|發生問題",
     re.I,
 )
 

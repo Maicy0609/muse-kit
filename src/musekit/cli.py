@@ -233,7 +233,7 @@ def cmd_open(args: argparse.Namespace) -> int:
                 log("[open] 这个号在候补名单里")
             elif ops.has_any(scope, ops.COMPOSER):
                 log("[open] 已登录，可以开始用")
-            elif "log in or create an account" in text.lower():
+            elif ops.has_any(scope, ops.EMAIL_INPUTS):
                 log("[open] 当前 profile 没有登录态")
                 if args.login:
                     log("[open] --login：走一次 OTP 登录")

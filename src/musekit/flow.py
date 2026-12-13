@@ -78,6 +78,8 @@ CAPTCHA_LABELS = (
     "Soy humano",
 )
 LOADING_RE = re.compile(r"正在加载您的网站|正在通过Shifter|Loading your site", re.I)
+PROXY_FAIL_RE = re.compile(r"网页代理加载失败|Failed to load|Proxy failed", re.I)
+RETRY_RE = re.compile(r"^(重试|重试一次|Retry|Try again)$", re.I)
 
 MUSE_URL = "https://muse.ai/"
 ACCESS_URL = "https://muse.ai/access"
@@ -148,6 +150,7 @@ class MuseFlow:
         self.code_timeout = code_timeout
         self.via = via.strip().lower()  # 非空则走网页代理（shifter）的该国家出口
         self.target_url = proxy_url(MUSE_URL, self.via) if self.via else MUSE_URL
+        self._proxy_retries = 1
         self._steps: list[str] = []
 
     # ---- 小工具 -----------------------------------------------------------
@@ -234,6 +237,21 @@ class MuseFlow:
             if ops.has_any(scope, ops.EMAIL_INPUTS):
                 self._say(f"[open] 登录表单已就绪（{150 - (deadline - time.monotonic()):.0f}s）")
                 return True
+            text = ops.text_of(scope)
+            if PROXY_FAIL_RE.search(text):
+                # 先点页面上的「重试」；连续两次无效就整页重开（重试按钮不会重建代理会话）
+                if not self._proxy_retries % 3:
+                    self._say("[gate] 网页代理加载失败，整页重开")
+                    page.goto(self.target_url, wait_until="domcontentloaded", timeout=90_000)
+                    self._proxy_retries += 1
+                    page.wait_for_timeout(6000)
+                    continue
+                retry = ops.button_matching(scope, RETRY_RE)
+                if retry is not None and ops.click_human(page, retry):
+                    self._say("[gate] 网页代理加载失败，点重试")
+                    self._proxy_retries += 1
+                    page.wait_for_timeout(4000)
+                    continue
             now = time.monotonic()
             if now - last_click > 6 and self._click_turnstile(page, scope):
                 last_click = now
