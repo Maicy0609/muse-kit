@@ -316,11 +316,12 @@ class MuseFlow:
         """当前处于注册的哪一步，用来判断"点了之后有没有往前走"。"""
         if ops.has_any(scope, ops.COMPOSER):
             return "app"
+        # 姓名页可能同时带生日（"Finish creating your account"），优先按姓名走
+        if ops.first_visible(scope, ops.FIRST_NAME) is not None:
+            return "profile"
         birthdays = scope.locator(", ".join(ops.BIRTH))
         if birthdays.count() >= 3 and birthdays.first.is_visible():
             return "birthday"
-        if ops.first_visible(scope, ops.FIRST_NAME) is not None:
-            return "name"
         if ops.CONSENT_RE.search(text):
             return "consent"
         return "unknown"
@@ -350,12 +351,17 @@ class MuseFlow:
             scope = self._scope(page)
             if ops.WAITLIST_RE.search(text):
                 return "waitlist"
+            if ops.ALREADY_RE.search(text):
+                self._say("[profile] 服务端已建好账号（提示邮箱已关联）")
+                return "created"
             if ops.RISK_RE.search(text):
                 return "risk"
 
             step = self._step_of(scope, text)
             if step == "app":
                 return "usable"
+            if step == "unknown" and ops.ALREADY_RE.search(text):
+                return "created"
             if step == "unknown":
                 page.wait_for_timeout(2000)
                 continue
@@ -365,16 +371,17 @@ class MuseFlow:
                 self._say(f"[profile] 「{step}」这一步反复过不去")
                 return "failed"
 
-            if step == "birthday":
-                if not self._fill_birthday(page, scope) or not self._confirm(page, scope):
-                    self._say("[profile] 生日没能提交")
+            if step in ("profile", "birthday"):
+                ok = True
+                scope = self._scope(page)
+                if ops.first_visible(scope, ops.FIRST_NAME) is not None:
+                    ok = self._fill_name(page)
+                if ok and scope.locator(", ".join(ops.BIRTH)).count() >= 3:
+                    ok = self._fill_birthday(page)
+                if not ok or not self._confirm(page):
+                    self._say("[profile] 资料没能提交（姓名/生日/按钮）")
                     return "failed"
-                self._say("[profile] 已提交生日")
-            elif step == "name":
-                if not self._fill_name(page, scope) or not self._confirm(page, scope):
-                    self._say("[profile] 姓名没能提交")
-                    return "failed"
-                self._say("[profile] 已提交姓名")
+                self._say(f"[profile] 已提交资料（{step}）")
             else:  # consent
                 button = ops.button_matching(scope, ops.CONTINUE_RE)
                 if button is None or not ops.click_human(page, button):
@@ -387,15 +394,16 @@ class MuseFlow:
                 return "risk"
         return "timeout"
 
-    def _fill_birthday(self, page: Page, scope: Scope) -> bool:
+    def _fill_birthday(self, page: Page) -> bool:
         month, day, year = self._pick_birthday()
         for _ in range(3):
+            scope = self._scope(page)  # 每轮重取：代理重载会换掉 frame
             combos = scope.locator(", ".join(ops.BIRTH))
             for index, value in enumerate((month, day, year)):
                 if index < combos.count():
                     self._select_option(page, combos.nth(index), value)
             page.wait_for_timeout(700)
-            got = self._read_birthday(scope)
+            got = self._read_birthday(self._scope(page))
             if got == [month, day, year]:
                 return True
             if not any(got):  # 三个都是空 = 页面正在重载，重读一次
@@ -407,18 +415,28 @@ class MuseFlow:
             self._say(f"[profile] 生日回读不一致：{got}")
         return False
 
-    def _fill_name(self, page: Page, scope: Scope) -> bool:
+    def _fill_name(self, page: Page) -> bool:
         first, last = self._pick_name()
+        scope = self._scope(page)
         field_first = ops.first_visible(scope, ops.FIRST_NAME)
         field_last = ops.first_visible(scope, ops.LAST_NAME)
         if field_first is None or field_last is None:
             return False
-        ok_first = ops.type_verified(page, field_first, first, rounds=2, log=self.log)
-        ok_last = ops.type_verified(page, field_last, last, rounds=2, log=self.log)
+        ok_first = (
+            True
+            if field_first.input_value()
+            else ops.type_verified(page, field_first, first, rounds=2, log=self.log)
+        )
+        ok_last = (
+            True
+            if field_last.input_value()
+            else ops.type_verified(page, field_last, last, rounds=2, log=self.log)
+        )
         self._say(f"[profile] 姓名 {first} {last}")
         return ok_first and ok_last
 
-    def _confirm(self, page: Page, scope: Scope) -> bool:
+    def _confirm(self, page: Page) -> bool:
+        scope = self._scope(page)
         button = ops.button_matching(scope, ops.CONFIRM_RE)
         if button is None or not button.is_enabled():
             return False
@@ -515,7 +533,7 @@ class MuseFlow:
         )
 
     # ---- 主流程 -----------------------------------------------------------
-    def run(self, page: Page) -> Outcome:
+    def run(self, page: Page, *, navigate: bool = True) -> Outcome:
         started = time.monotonic()
         inbox = self._inbox()
         try:
@@ -526,7 +544,7 @@ class MuseFlow:
             return self._outcome("failed", str(exc))
 
         try:
-            if not self.open_target(page):
+            if navigate and not self.open_target(page):
                 shot = ops.screenshot(page, "no_form")
                 log_failure("open", "no_login_form", email=self.email)
                 return self._outcome("failed", "登录表单没出来", str(shot) if shot else "")
@@ -571,10 +589,11 @@ class MuseFlow:
             inbox.close()
 
 
-def verify_existing(page: Page, log: Callable[[str], None] = print) -> Outcome:
+def verify_existing(page: Page, log: Callable[[str], None] = print, via: str = "") -> Outcome:
     """只复核现有会话：打开 /access，看是能聊天、候补名单，还是报错。"""
-    log(f"[verify] 打开 {ACCESS_URL}")
-    page.goto(ACCESS_URL, wait_until="domcontentloaded", timeout=90_000)
+    access = proxy_url(ACCESS_URL, via) if via else ACCESS_URL
+    log(f"[verify] 打开 {access[:100]}" + (f"（网页代理出口 {via}）" if via else ""))
+    page.goto(access, wait_until="domcontentloaded", timeout=90_000)
     page.wait_for_timeout(4000)
     deadline = time.monotonic() + 120
     text = ""

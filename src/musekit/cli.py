@@ -30,7 +30,7 @@ from . import pageops as ops
 from . import store
 from .browser import delete_profile_files, ensure_fp_profile, open_session
 from .config import DATA_DIR, LOG_DIR, PROJECT_ROOT, Settings, ensure_dirs
-from .flow import MUSE_URL, MuseFlow, Outcome, verify_existing
+from .flow import MUSE_URL, MuseFlow, Outcome, proxy_url, verify_existing
 from .mailer import Inbox, extract_code
 from .netip import detect_proxy, public_ip
 
@@ -152,7 +152,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
         with sync_playwright() as pw:
             session = open_session(pw, str(profile), settings, headless=args.headless)
             try:
-                outcome = verify_existing(session.page, log=log)
+                outcome = verify_existing(
+                    session.page, log=log, via=getattr(args, "shifter", "") or ""
+                )
             finally:
                 if not args.keep:
                     session.close()
@@ -208,6 +210,7 @@ def cmd_open(args: argparse.Namespace) -> int:
         args.profile or str(record.get("profile") or "") or f"login-{args.email.split('@')[0]}"
     )
     data_dir = pathlib.Path(args.data_dir).expanduser() if args.data_dir else None
+    via = getattr(args, "shifter", "") or ""
     log(
         f"[open] email={args.email} profile={profile}"
         + (f" data_dir={data_dir}" if data_dir else "")
@@ -217,8 +220,13 @@ def cmd_open(args: argparse.Namespace) -> int:
         session = open_session(pw, profile, settings, headless=args.headless, data_dir=data_dir)
         page = session.page
         try:
-            page.goto(MUSE_URL, wait_until="domcontentloaded", timeout=90_000)
-            page.wait_for_timeout(5000)
+            entry = proxy_url(MUSE_URL, via) if via else MUSE_URL
+            log(f"[open] 打开 {entry[:100]}" + (f"（网页代理出口 {via}）" if via else ""))
+            flow = MuseFlow(settings, email=args.email, login=False, log=log, via=via)
+            page.goto(entry, wait_until="domcontentloaded", timeout=90_000)
+            page.wait_for_timeout(3000)
+            # 网页代理会先弹 Cap 验证，这里复用注册流程里的"等表单"逻辑
+            flow.open_target(page)
             scope = ops.current_scope(page)
             text = ops.text_of(scope)
             if ops.WAITLIST_RE.search(text):
@@ -229,8 +237,8 @@ def cmd_open(args: argparse.Namespace) -> int:
                 log("[open] 当前 profile 没有登录态")
                 if args.login:
                     log("[open] --login：走一次 OTP 登录")
-                    flow = MuseFlow(settings, email=args.email, login=True, log=log)
-                    outcome = flow.run(page)
+                    login_flow = MuseFlow(settings, email=args.email, login=True, log=log, via=via)
+                    outcome = login_flow.run(page, navigate=False)
                     log(f"[open] 登录结果: {outcome.state} | {outcome.detail[:80]}")
             shot = ops.screenshot(page, "open")
             if shot:
@@ -355,6 +363,13 @@ def build_parser() -> argparse.ArgumentParser:
     ver.add_argument("--profile", default="")
     ver.add_argument("--keep", action="store_true")
     ver.add_argument("--headless", action="store_true")
+    ver.add_argument(
+        "--shifter",
+        nargs="?",
+        const="us",
+        default="",
+        help="经网页代理复核，值为出口国家（默认 us）",
+    )
     ver.set_defaults(func=cmd_verify)
 
     fg = sub.add_parser("forget", help="删除某个账号的记录与浏览器 profile")
@@ -368,6 +383,13 @@ def build_parser() -> argparse.ArgumentParser:
     op.add_argument("--profile", default="", help="指定 profile 名")
     op.add_argument("--data-dir", default="", help="直接指定 Chrome 用户数据目录")
     op.add_argument("--login", action="store_true", help="未登录时先走一次 OTP 登录")
+    op.add_argument(
+        "--shifter",
+        nargs="?",
+        const="us",
+        default="",
+        help="经网页代理打开，值为出口国家（默认 us）",
+    )
     op.add_argument("--hold", type=int, default=0, help="保持多少秒（0=一直开着）")
     op.add_argument("--headless", action="store_true")
     op.add_argument("--keep", action="store_true")

@@ -47,6 +47,11 @@ WAITLIST_RE = re.compile(
     r"not available in your country|地区暂不支持",
     re.I,
 )
+ALREADY_RE = re.compile(
+    r"this email is already connected to an account|already connected to an account|"
+    r"此邮箱已关联|该邮箱已关联",
+    re.I,
+)
 RISK_RE = re.compile(
     r"something went wrong|connection error|try again|"
     r"can't create a new account right now|cannot create a new account right now|"

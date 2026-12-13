@@ -108,7 +108,19 @@ class Inbox:
         self._ticks = 0
 
     # ---- 连接 -------------------------------------------------------------
-    def connect(self) -> Inbox:
+    def connect(self, attempts: int = 3) -> Inbox:
+        """连不上就退避重试：经代理时 SSL 握手偶发中断很常见。"""
+        last: Exception | None = None
+        for index in range(attempts):
+            try:
+                return self._connect_once()
+            except InboxError as exc:
+                last = exc
+                if index + 1 < attempts:
+                    time.sleep(1.5 * (index + 1))
+        raise last if last else InboxError("邮箱连接失败")
+
+    def _connect_once(self) -> Inbox:
         if not self.user or not self.password:
             raise InboxError("缺少邮箱账号或应用专用密码")
         channels: list[str] = []
