@@ -9,6 +9,7 @@ Muse 的页面会跟着账号地区切换语言，只认英文 `Continue` 或只
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from collections.abc import Callable
@@ -104,7 +105,19 @@ def button_matching(scope: Scope, pattern: re.Pattern[str], limit: int = 30) -> 
 
 
 def click_human(page: Page, element: Locator) -> bool:
-    """用鼠标点元素中心；拿不到坐标时退回 force click。"""
+    """点击元素。
+
+    先做 DOM 级点击：它会把事件直接派给元素，不会被浮层/提示条挡住
+    （Muse 首页的 "Learn more" 提示就压过 Continue 的坐标点击）。
+    DOM 点击失败时再退回鼠标坐标点击。
+    """
+    with contextlib.suppress(Exception):
+        element.scroll_into_view_if_needed(timeout=2000)
+    try:
+        element.click(timeout=4000)
+        return True
+    except Exception:  # noqa: BLE001
+        pass
     try:
         box = element.bounding_box()
         if box and box["width"]:
@@ -114,10 +127,9 @@ def click_human(page: Page, element: Locator) -> bool:
             page.wait_for_timeout(80)
             page.mouse.click(center_x, center_y)
             return True
-        element.click(force=True, timeout=3000)
-        return True
     except Exception:  # noqa: BLE001
-        return False
+        pass
+    return False
 
 
 def clear_field(page: Page, locator: Locator) -> None:

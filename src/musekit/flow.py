@@ -170,20 +170,25 @@ class MuseFlow:
             return False, watermark
         self._say(f"[email] 已填 {field.input_value()}（水位 uid={watermark}）")
         page.wait_for_timeout(400)
+
+        def code_page_ready() -> bool:
+            return ops.has_any(self._scope(page), ops.CODE_INPUTS)
+
+        if ops.wait_until(page, code_page_ready, timeout=6, log=self.log, label="提交前检查"):
+            return True, watermark
+
+        # 回车优先：表单原生 submit，最不容易被浮层/动画干扰
+        field.press("Enter")
+        self._say("[email] 已回车提交")
+        if ops.wait_until(page, code_page_ready, timeout=15, log=self.log, label="验证码页"):
+            return True, watermark
+
         button = ops.button_matching(scope, ops.CONTINUE_RE)
         if button is not None and ops.click_human(page, button):
-            self._say("[email] 已点继续")
-        else:
-            field.press("Enter")
-            self._say("[email] 已回车提交")
-        ready = ops.wait_until(
-            page,
-            lambda: ops.has_any(self._scope(page), ops.CODE_INPUTS),
-            timeout=45,
-            log=self.log,
-            label="验证码页",
-        )
-        return ready, watermark
+            self._say("[email] 回车没反应，改点 Continue")
+            if ops.wait_until(page, code_page_ready, timeout=20, log=self.log, label="验证码页"):
+                return True, watermark
+        return False, watermark
 
     def submit_code(self, page: Page, inbox: Inbox, watermark: int) -> bool:
         code = inbox.wait_code(
