@@ -342,14 +342,20 @@ SOFTRETRY_RE = re.compile(r"^(重新加载|重新载入|Reload|Refresh|重新尝
 MUSE_URL = "https://muse.ai/"
 ACCESS_URL = "https://muse.ai/access"
 # 网页代理入口：country 决定出口地区，例如 us / hk
-PROXY_BASE = "https://shifter.io/cn/web-proxy/browse"
+# 两个网页代理站点，拼接方式一致，只是入口路径不同
+PROXY_SITES = {
+    "shifter": "https://shifter.io/cn/web-proxy/browse",
+    "ipinfo": "https://ip-info.com/web-proxy",
+}
+PROXY_BASE = PROXY_SITES["shifter"]
 
 
-def proxy_url(target: str, country: str) -> str:
+def proxy_url(target: str, country: str, site: str = "shifter") -> str:
     """把目标站包进网页代理，让注册走指定国家的出口。"""
     from urllib.parse import quote  # noqa: PLC0415
 
-    return f"{PROXY_BASE}?url={quote(target, safe='')}&country={quote(country)}"
+    base = PROXY_SITES.get((site or "shifter").strip().lower(), PROXY_BASE)
+    return f"{base}?url={quote(target, safe='')}&country={quote(country)}"
 
 
 SELECT_OPTION_JS = r"""(want) => {
@@ -409,6 +415,7 @@ class MuseFlow:
         via: str = "",
         mailbox: Mailbox | None = None,
         mailbox_meta: dict[str, Any] | None = None,
+        proxy_site: str = "shifter",
     ) -> None:
         self.settings = settings
         self.email = email or settings.random_address()
@@ -419,7 +426,8 @@ class MuseFlow:
         self.via = via.strip().lower()  # 非空则走网页代理（shifter）的该国家出口
         self.mailbox = mailbox  # 不给则按配置现造（IMAP 走随机地址）
         self.mailbox_meta: dict[str, Any] = dict(mailbox_meta or {})
-        self.target_url = proxy_url(MUSE_URL, self.via) if self.via else MUSE_URL
+        self.proxy_site = (proxy_site or "shifter").strip().lower()
+        self.target_url = proxy_url(MUSE_URL, self.via, self.proxy_site) if self.via else MUSE_URL
         self._proxy_retries = 1
         self._used_names: set[tuple[str, str]] = set()
         self._steps: list[str] = []
@@ -1105,9 +1113,14 @@ class MuseFlow:
             mailbox.close()
 
 
-def verify_existing(page: Page, log: Callable[[str], None] = print, via: str = "") -> Outcome:
+def verify_existing(
+    page: Page,
+    log: Callable[[str], None] = print,
+    via: str = "",
+    site: str = "shifter",
+) -> Outcome:
     """只复核现有会话：打开 /access，看是能聊天、候补名单，还是报错。"""
-    access = proxy_url(ACCESS_URL, via) if via else ACCESS_URL
+    access = proxy_url(ACCESS_URL, via, site) if via else ACCESS_URL
     log(f"[verify] 打开 {access[:100]}" + (f"（网页代理出口 {via}）" if via else ""))
     page.goto(access, wait_until="domcontentloaded", timeout=90_000)
     page.wait_for_timeout(4000)

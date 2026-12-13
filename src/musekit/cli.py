@@ -148,6 +148,7 @@ def cmd_register(args: argparse.Namespace) -> int:
                     via=args.shifter,
                     mailbox=mailbox,
                     mailbox_meta=mailbox_meta,
+                    proxy_site=args.proxy_site,
                 )
                 try:
                     outcome = flow.run(session.page)
@@ -257,9 +258,20 @@ def cmd_open(args: argparse.Namespace) -> int:
         )
         page = session.page
         try:
-            entry = proxy_url(MUSE_URL, via) if via else MUSE_URL
+            entry = (
+                proxy_url(MUSE_URL, via, getattr(args, "proxy_site", "shifter"))
+                if via
+                else MUSE_URL
+            )
             log(f"[open] 打开 {entry[:100]}" + (f"（网页代理出口 {via}）" if via else ""))
-            flow = MuseFlow(settings, email=args.email, login=False, log=log, via=via)
+            flow = MuseFlow(
+                settings,
+                email=args.email,
+                login=False,
+                log=log,
+                via=via,
+                proxy_site=getattr(args, "proxy_site", "shifter"),
+            )
             page.goto(entry, wait_until="domcontentloaded", timeout=90_000)
             page.wait_for_timeout(3000)
             # 网页代理会先弹 Cap 验证，这里复用注册流程里的"等表单"逻辑
@@ -396,6 +408,12 @@ def build_parser() -> argparse.ArgumentParser:
         const="us",
         default="",
         help="经网页代理注册，值为出口国家（默认 us）",
+    )
+    reg.add_argument(
+        "--proxy-site",
+        default="shifter",
+        choices=["shifter", "ipinfo"],
+        help="网页代理站点：shifter（默认）或 ipinfo（ip-info.com）",
     )
     reg.set_defaults(func=cmd_register)
 
