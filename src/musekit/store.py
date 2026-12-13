@@ -120,3 +120,19 @@ def find_record(email: str, buckets: tuple[str, ...] = ("accounts", "waitlist"))
             if str(row.get("email", "")).lower() == email.lower():
                 return {**row, "bucket": bucket}
     return None
+
+
+def forget_email(
+    email: str, buckets: tuple[str, ...] = ("accounts", "waitlist", "verify")
+) -> dict[str, int]:
+    """从各个 bucket 里删除某个邮箱，返回 {bucket: 删除条数}。"""
+    removed: dict[str, int] = {}
+    for bucket in buckets:
+        path = DATA_DIR / f"{bucket}.json"
+        with _locked(path):
+            rows = _read_list(path)
+            kept = [r for r in rows if str(r.get("email", "")).lower() != email.lower()]
+            if len(kept) != len(rows):
+                _write_list(path, kept)
+            removed[bucket] = len(rows) - len(kept)
+    return removed

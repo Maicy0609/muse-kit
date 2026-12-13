@@ -28,7 +28,7 @@ from playwright.sync_api import sync_playwright
 
 from . import pageops as ops
 from . import store
-from .browser import ensure_fp_profile, open_session
+from .browser import delete_profile_files, ensure_fp_profile, open_session
 from .config import DATA_DIR, LOG_DIR, PROJECT_ROOT, Settings, ensure_dirs
 from .flow import MUSE_URL, MuseFlow, Outcome, verify_existing
 from .mailer import Inbox, extract_code
@@ -90,7 +90,9 @@ def cmd_register(args: argparse.Namespace) -> int:
     settings.ensure_mail()
     log = RunLog("login" if args.login else "register")
     net = public_ip(detect_proxy(settings.local_proxy))
-    log(f"[net] 出口: {net.get('ip')} {net.get('city')} {net.get('country')}")
+    log(f"[net] 本机出口: {net.get('ip')} {net.get('city')} {net.get('country')}")
+    if args.shifter:
+        log(f"[net] 注册将经网页代理，出口地区: {args.shifter}")
 
     bad_streak = 0
     results: list[str] = []
@@ -115,6 +117,7 @@ def cmd_register(args: argparse.Namespace) -> int:
                     login=bool(args.login),
                     log=log,
                     code_timeout=args.code_timeout,
+                    via=args.shifter,
                 )
                 try:
                     outcome = flow.run(session.page)
@@ -165,6 +168,28 @@ def cmd_verify(args: argparse.Namespace) -> int:
         )
         log(f"[verify] {outcome.state} | {outcome.detail[:100]}")
         return 0 if outcome.state == "usable" else 1
+    finally:
+        log.close()
+
+
+# ---- forget ---------------------------------------------------------------
+def cmd_forget(args: argparse.Namespace) -> int:
+    """把一个账号从库里删干净：记录 + profile 文件（浏览器数据）。"""
+    settings = Settings.from_env()
+    log = RunLog("forget")
+    record = store.find_record(args.email) or {}
+    profile = (
+        args.profile or str(record.get("profile") or "") or f"login-{args.email.split('@')[0]}"
+    )
+    try:
+        removed = store.forget_email(args.email)
+        log("[forget] 记录删除: " + ", ".join(f"{k}={v}" for k, v in removed.items()))
+        if not args.keep_files:
+            for path in delete_profile_files(settings.fp_src, profile):
+                log(f"[forget] 已删除 {path}")
+        else:
+            log(f"[forget] 保留 profile 文件: {profile}")
+        return 0
     finally:
         log.close()
 
@@ -316,6 +341,13 @@ def build_parser() -> argparse.ArgumentParser:
     reg.add_argument("--code-timeout", type=int, default=180)
     reg.add_argument("--delay", type=int, default=20, help="两轮之间的间隔秒数")
     reg.add_argument("--stop-after", type=int, default=2, help="连续多少轮不成功就熔断（默认 2）")
+    reg.add_argument(
+        "--shifter",
+        nargs="?",
+        const="us",
+        default="",
+        help="经网页代理注册，值为出口国家（默认 us）",
+    )
     reg.set_defaults(func=cmd_register)
 
     ver = sub.add_parser("verify", help="复核已有账号现在是否可用（不注册）")
@@ -324,6 +356,12 @@ def build_parser() -> argparse.ArgumentParser:
     ver.add_argument("--keep", action="store_true")
     ver.add_argument("--headless", action="store_true")
     ver.set_defaults(func=cmd_verify)
+
+    fg = sub.add_parser("forget", help="删除某个账号的记录与浏览器 profile")
+    fg.add_argument("--email", required=True)
+    fg.add_argument("--profile", default="", help="指定 profile 名")
+    fg.add_argument("--keep-files", action="store_true", help="只删记录，保留 profile 文件")
+    fg.set_defaults(func=cmd_forget)
 
     op = sub.add_parser("open", help="打开一个带登录态的浏览器窗口（不注册）")
     op.add_argument("--email", required=True, help="要打开哪个账号")

@@ -13,6 +13,7 @@ License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
 from __future__ import annotations
 
 import random
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -67,8 +68,29 @@ MONTHS = (
     "November",
 )
 
+CAPTCHA_LABELS = (
+    "Verify you're human",
+    "确认你是真人",
+    "Verify you’re human",
+    "私は人間です",
+    "Je suis humain",
+    "Ich bin ein Mensch",
+    "Soy humano",
+)
+LOADING_RE = re.compile(r"正在加载您的网站|正在通过Shifter|Loading your site", re.I)
+
 MUSE_URL = "https://muse.ai/"
 ACCESS_URL = "https://muse.ai/access"
+# 网页代理入口：country 决定出口地区，例如 us / hk
+PROXY_BASE = "https://shifter.io/cn/web-proxy/browse"
+
+
+def proxy_url(target: str, country: str) -> str:
+    """把目标站包进网页代理，让注册走指定国家的出口。"""
+    from urllib.parse import quote  # noqa: PLC0415
+
+    return f"{PROXY_BASE}?url={quote(target, safe='')}&country={quote(country)}"
+
 
 SELECT_OPTION_JS = """(want) => {
     const options = [...document.querySelectorAll('[role="option"],[role="menuitem"],li')];
@@ -116,6 +138,7 @@ class MuseFlow:
         log: Callable[[str], None] = print,
         keep: bool = False,
         code_timeout: int = 180,
+        via: str = "",
     ) -> None:
         self.settings = settings
         self.email = email or settings.random_address()
@@ -123,6 +146,8 @@ class MuseFlow:
         self.log = log
         self.keep = keep
         self.code_timeout = code_timeout
+        self.via = via.strip().lower()  # 非空则走网页代理（shifter）的该国家出口
+        self.target_url = proxy_url(MUSE_URL, self.via) if self.via else MUSE_URL
         self._steps: list[str] = []
 
     # ---- 小工具 -----------------------------------------------------------
@@ -147,17 +172,74 @@ class MuseFlow:
         )
 
     # ---- 各步骤 -----------------------------------------------------------
+    def _click_turnstile(self, page: Page, scope: Scope) -> bool:
+        """点一下 Cloudflare 的「确认你是真人」；网页代理入口常见。"""
+        clicked = False
+        for frame in page.frames:
+            if "challenges.cloudflare.com" not in (frame.url or ""):
+                continue
+            for selector in ('input[type="checkbox"]', "label", "body"):
+                try:
+                    element = frame.locator(selector).first
+                    if not element.count():
+                        continue
+                    box = element.bounding_box()
+                    if box and box["width"]:
+                        # 复选框在 Turnstile 组件左侧
+                        page.mouse.click(
+                            box["x"] + max(12.0, box["width"] * 0.12),
+                            box["y"] + box["height"] * 0.5,
+                        )
+                    else:
+                        element.click(force=True, timeout=2500)
+                    clicked = True
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+        if clicked:
+            self._say("[gate] 已点击 Cloudflare 验证")
+            return True
+
+        # shifter 用的是 Cap 验证：复选框是空的方块，只能按文案位置反推
+        for label in CAPTCHA_LABELS:
+            try:
+                target = scope.get_by_text(label, exact=True).first
+                if not target.count():
+                    continue
+                box = target.bounding_box()
+                if not box or not box["width"]:
+                    continue
+                page.mouse.move(box["x"] - 40, box["y"] + box["height"] / 2, steps=6)
+                page.wait_for_timeout(120)
+                page.mouse.click(
+                    box["x"] - max(24.0, box["height"] * 0.95), box["y"] + box["height"] / 2
+                )
+                self._say(f"[gate] 已点击验证复选框（{label}）")
+                return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
     def open_target(self, page: Page) -> bool:
-        self._say(f"[open] {MUSE_URL}")
-        page.goto(MUSE_URL, wait_until="domcontentloaded", timeout=90_000)
-        page.wait_for_timeout(3000)
-        return ops.wait_until(
-            page,
-            lambda: ops.has_any(self._scope(page), ops.EMAIL_INPUTS),
-            timeout=60,
-            log=self.log,
-            label="登录表单",
+        self._say(
+            f"[open] {self.target_url[:96]}" + (f"（网页代理出口 {self.via}）" if self.via else "")
         )
+        page.goto(self.target_url, wait_until="domcontentloaded", timeout=90_000)
+        page.wait_for_timeout(3000)
+
+        deadline = time.monotonic() + 150
+        last_click = 0.0
+        while time.monotonic() < deadline:
+            scope = self._scope(page)
+            if ops.has_any(scope, ops.EMAIL_INPUTS):
+                self._say(f"[open] 登录表单已就绪（{150 - (deadline - time.monotonic()):.0f}s）")
+                return True
+            now = time.monotonic()
+            if now - last_click > 6 and self._click_turnstile(page, scope):
+                last_click = now
+            page.wait_for_timeout(2000)
+        self._say("[open] 登录表单 150s 内没出现")
+        return False
 
     def submit_email(self, page: Page, inbox: Inbox) -> tuple[bool, int]:
         """填邮箱并提交；返回 (是否进入验证码页, 提交前的水位 UID)。"""
@@ -215,51 +297,134 @@ class MuseFlow:
         page.wait_for_timeout(4000)
         return True
 
-    def handle_profile(self, page: Page) -> str:
-        """新账号要填姓名/生日；老账号没有这一步。返回 profile / skipped / failed。"""
-
-        def profile_ready() -> bool:
+    def _wait_stable(self, page: Page, timeout: float = 90) -> str:
+        """等页面离开过渡态（网页代理重新代理、OIDC 跳转都会出现加载页）。"""
+        deadline = time.monotonic() + timeout
+        text = ""
+        while time.monotonic() < deadline:
             scope = self._scope(page)
-            text = ops.text_of(scope).lower()
-            return (
-                ops.has_any(scope, ops.FIRST_NAME)
-                and ops.CONSENT_RE.search(text) is None
-                and "finish creating your account" in text
-            )
+            current = ops.text_of(scope)
+            if current and not LOADING_RE.search(current):
+                return current
+            if current:
+                text = current
+            page.wait_for_timeout(1500)
+        return text
 
-        if not ops.wait_until(page, profile_ready, timeout=30, log=self.log, label="资料页"):
-            return "skipped"
-        scope = self._scope(page)
+    @staticmethod
+    def _step_of(scope: Scope, text: str) -> str:
+        """当前处于注册的哪一步，用来判断"点了之后有没有往前走"。"""
+        if ops.has_any(scope, ops.COMPOSER):
+            return "app"
+        birthdays = scope.locator(", ".join(ops.BIRTH))
+        if birthdays.count() >= 3 and birthdays.first.is_visible():
+            return "birthday"
+        if ops.first_visible(scope, ops.FIRST_NAME) is not None:
+            return "name"
+        if ops.CONSENT_RE.search(text):
+            return "consent"
+        return "unknown"
+
+    def _advance(self, page: Page, step: str, timeout: float = 90) -> None:
+        """提交后等这一步真的过去（页面重载期间不会误判）。"""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            text = self._wait_stable(page, timeout=timeout)
+            scope = self._scope(page)
+            if self._step_of(scope, text) != step:
+                return
+            page.wait_for_timeout(1500)
+
+    def handle_profile(self, page: Page, rounds: int = 10) -> str:
+        """走完注册的资料环节。
+
+        Muse 的顺序不固定（2026-12 实测：先生日、再姓名），网页代理还会在
+        提交后重载页面。所以这里按"步骤签名"推进：每步提交后必须等到签名变化，
+        同一签名重复超过 3 次就判定失败。
+        """
+        seen: dict[str, int] = {}
+        for _ in range(rounds):
+            text = self._wait_stable(page)
+            if not text:
+                continue
+            scope = self._scope(page)
+            if ops.WAITLIST_RE.search(text):
+                return "waitlist"
+            if ops.RISK_RE.search(text):
+                return "risk"
+
+            step = self._step_of(scope, text)
+            if step == "app":
+                return "usable"
+            if step == "unknown":
+                page.wait_for_timeout(2000)
+                continue
+
+            seen[step] = seen.get(step, 0) + 1
+            if seen[step] > 3:
+                self._say(f"[profile] 「{step}」这一步反复过不去")
+                return "failed"
+
+            if step == "birthday":
+                if not self._fill_birthday(page, scope) or not self._confirm(page, scope):
+                    self._say("[profile] 生日没能提交")
+                    return "failed"
+                self._say("[profile] 已提交生日")
+            elif step == "name":
+                if not self._fill_name(page, scope) or not self._confirm(page, scope):
+                    self._say("[profile] 姓名没能提交")
+                    return "failed"
+                self._say("[profile] 已提交姓名")
+            else:  # consent
+                button = ops.button_matching(scope, ops.CONTINUE_RE)
+                if button is None or not ops.click_human(page, button):
+                    return "failed"
+                self._say("[consent] 已点继续")
+
+            self._advance(page, step)
+            if ops.RISK_RE.search(self._wait_stable(page, timeout=30)):
+                self._say("[profile] 出现风控提示（拒绝新建账号）")
+                return "risk"
+        return "timeout"
+
+    def _fill_birthday(self, page: Page, scope: Scope) -> bool:
+        month, day, year = self._pick_birthday()
+        for _ in range(3):
+            combos = scope.locator(", ".join(ops.BIRTH))
+            for index, value in enumerate((month, day, year)):
+                if index < combos.count():
+                    self._select_option(page, combos.nth(index), value)
+            page.wait_for_timeout(700)
+            got = self._read_birthday(scope)
+            if got == [month, day, year]:
+                return True
+            if not any(got):  # 三个都是空 = 页面正在重载，重读一次
+                self._wait_stable(page, timeout=30)
+                scope = self._scope(page)
+                got = self._read_birthday(scope)
+                if got == [month, day, year]:
+                    return True
+            self._say(f"[profile] 生日回读不一致：{got}")
+        return False
+
+    def _fill_name(self, page: Page, scope: Scope) -> bool:
         first, last = self._pick_name()
         field_first = ops.first_visible(scope, ops.FIRST_NAME)
         field_last = ops.first_visible(scope, ops.LAST_NAME)
         if field_first is None or field_last is None:
-            return "skipped"
-        ops.type_verified(page, field_first, first, rounds=2, log=self.log)
-        ops.type_verified(page, field_last, last, rounds=2, log=self.log)
-        month, day, year = self._pick_birthday()
-        for _ in range(3):
-            for index, value in enumerate((month, day, year)):
-                combos = scope.locator(", ".join(ops.BIRTH))
-                if index < combos.count():
-                    self._select_option(page, combos.nth(index), value)
-            page.wait_for_timeout(600)
-            if self._read_birthday(scope) == [month, day, year]:
-                break
-        else:
-            self._say("[profile] 生日没选对，放弃本轮")
-            return "failed"
+            return False
+        ok_first = ops.type_verified(page, field_first, first, rounds=2, log=self.log)
+        ok_last = ops.type_verified(page, field_last, last, rounds=2, log=self.log)
+        self._say(f"[profile] 姓名 {first} {last}")
+        return ok_first and ok_last
+
+    def _confirm(self, page: Page, scope: Scope) -> bool:
         button = ops.button_matching(scope, ops.CONFIRM_RE)
         if button is None or not button.is_enabled():
-            self._say("[profile] 确认按钮不可用")
-            return "failed"
+            return False
         ops.click_human(page, button)
-        self._say(f"[profile] 已提交 {first} {last} / {year}-{month}-{day}")
-        page.wait_for_timeout(4000)
-        if ops.RISK_RE.search(self._text(page)):
-            self._say("[profile] 提交后出现风控提示（拒绝新建账号）")
-            return "risk"
-        return "profile"
+        page.wait_for_timeout(4500)
+        return True
 
     def _pick_name(self) -> tuple[str, str]:
         return random.choice(GIVEN_NAMES), random.choice(FAMILY_NAMES)

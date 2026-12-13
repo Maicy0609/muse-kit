@@ -65,6 +65,8 @@ python -m musekit mail --limit 10              # 看收件箱
 python -m musekit register --rounds 1          # 注册 1 个号
 python -m musekit register --login you@d.com   # 用已有邮箱 OTP 登录（不建号）
 python -m musekit verify --email you@d.com     # 只复核某账号现在能不能用
+python -m musekit forget --email you@d.com     # 删除记录 + 浏览器 profile
+python -m musekit register --shifter us        # 经网页代理注册，出口走美国
 python -m musekit open   --email you@d.com     # 开一个带登录态的窗口（不注册、不发码）
 ```
 

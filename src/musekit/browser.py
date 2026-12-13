@@ -214,3 +214,33 @@ def open_session(
         fingerprinted=fingerprinted,
         meta=meta,
     )
+
+
+def delete_profile_files(src: str, name: str) -> list[pathlib.Path]:
+    """删除 profile 的指纹描述文件与 Chrome 数据目录，返回删掉的东西。"""
+    gone: list[pathlib.Path] = []
+    plain = PROFILE_DIR / name
+    if plain.exists():
+        import shutil
+
+        shutil.rmtree(plain, ignore_errors=True)
+        gone.append(plain)
+    modules = _fp_modules(src)
+    if modules is None:
+        return gone
+    import json as _json
+    import shutil
+
+    meta = modules.config.PROFILE_DIR / f"{modules.profiles.safe_name(name)}.json"
+    if meta.exists():
+        try:
+            real_name = _json.loads(meta.read_text(encoding="utf-8")).get("name", name)
+        except Exception:  # noqa: BLE001
+            real_name = name
+        data_dir = modules.config.DATA_DIR / str(real_name)
+        if data_dir.exists():
+            shutil.rmtree(data_dir, ignore_errors=True)
+            gone.append(data_dir)
+        meta.unlink(missing_ok=True)
+        gone.append(meta)
+    return gone
