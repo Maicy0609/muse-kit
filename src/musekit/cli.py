@@ -238,7 +238,11 @@ def cmd_open(args: argparse.Namespace) -> int:
                 if args.login:
                     log("[open] --login：走一次 OTP 登录")
                     login_flow = MuseFlow(settings, email=args.email, login=True, log=log, via=via)
-                    outcome = login_flow.run(page, navigate=False)
+                    try:
+                        outcome = login_flow.run(page, navigate=False)
+                    except Exception as exc:  # noqa: BLE001 - 渲染进程崩溃不该抛栈
+                        log(f"[open] 页面异常：{type(exc).__name__}: {exc}"[:140])
+                        outcome = Outcome(state="crashed", email=args.email, detail=str(exc)[:200])
                     log(f"[open] 登录结果: {outcome.state} | {outcome.detail[:80]}")
             shot = ops.screenshot(page, "open")
             if shot:

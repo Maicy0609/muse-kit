@@ -47,7 +47,8 @@ CONTINUE_RE = re.compile(
 CONFIRM_RE = re.compile(r"^(confirm|确认|確認|continue|继续|繼續|submit|提交)$", re.I)
 CONSENT_RE = re.compile(
     r"get started with muse|by continuing, you agree|found a meta account|"
-    r"continue with your meta account|开始使用|開始使用|同意",
+    r"continue with your meta account|使用你的 Meta 帳戶繼續|使用您的 Meta 帳戶繼續|"
+    r"發現與你資料相關聯|开始使用|開始使用|同意",
     re.I,
 )
 WAITLIST_RE = re.compile(
