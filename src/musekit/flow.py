@@ -322,6 +322,7 @@ MONTHS = (
     "September",
     "October",
     "November",
+    "December",
 )
 
 CAPTCHA_LABELS = (
@@ -673,8 +674,15 @@ class MuseFlow:
                     ok = self._fill_name(page)
                 if ok and scope.locator(", ".join(ops.BIRTH)).count() >= 3:
                     ok = self._fill_birthday(page)
-                if not ok or not self._confirm(page):
-                    self._say("[profile] 资料没能提交（姓名/生日/按钮）")
+                if not ok:
+                    self._say("[profile] 资料没能提交（姓名/生日）")
+                    return "failed"
+                adult, shown = self._birthday_values(page)
+                if not adult:
+                    self._say(f"[profile] 生日不是成年人（显示 {shown}），拒绝提交")
+                    return "failed"
+                if not self._confirm(page):
+                    self._say("[profile] Confirm 点击无效")
                     return "failed"
                 self._say(f"[profile] 已提交资料（{step}）")
             else:  # consent
@@ -697,8 +705,9 @@ class MuseFlow:
         month = self._first_month(self._strip_labels(got[0]))
         day = self._first_number(self._strip_labels(got[1]), 1, 31)
         year = self._first_number(self._strip_labels(got[2]), 1900, 2100)
+        oldest = time.localtime().tm_year - 100
         newest = time.localtime().tm_year - 18
-        ok = 1 <= month <= 12 and 1 <= day <= 31 and 1900 <= year <= newest
+        ok = 1 <= month <= 12 and 1 <= day <= 31 and oldest <= year <= newest
         return ok, (month, day, year)
 
     def _fill_birthday(self, page: Page) -> bool:
@@ -785,11 +794,20 @@ class MuseFlow:
         return random.choice(GIVEN_NAMES), random.choice(FAMILY_NAMES)
 
     def _pick_birthday(self) -> tuple[str, str, str]:
-        return (
-            random.choice(MONTHS),
-            str(random.randint(3, 27)),
-            str(random.randint(1988, 2003)),
-        )
+        """生成一个确定成年的生日（20–40 岁），日期对该月合法。
+
+        绝不允许出现未成年：年份按当前年份回推，且最后提交前还会再校验一次。
+        """
+        import calendar  # noqa: PLC0415
+
+        today = time.localtime()
+        age = random.randint(20, 40)
+        year = today.tm_year - age
+        month_index = random.randint(1, 12)
+        day = random.randint(1, calendar.monthrange(year, month_index)[1])
+        month_name = MONTHS[month_index - 1]
+        self._say(f"[profile] 目标生日 {year}-{month_index:02d}-{day:02d}（{age} 岁）")
+        return month_name, str(day), str(year)
 
     @staticmethod
     def _option_candidates(kind: str, value: str) -> list[str]:
