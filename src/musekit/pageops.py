@@ -27,6 +27,9 @@ EMAIL_INPUTS = (
     'input[placeholder*="手机号码或电邮"]',
     'input[placeholder*="郵箱"]',
     'input[placeholder*="邮箱"]',
+    # 日本語
+    'input[placeholder*="携帯電話番号"]',
+    'input[placeholder*="メールアドレス"]',
     'input[autocomplete="username"]',
     'input[type="email"]',
 )
@@ -34,31 +37,52 @@ CODE_INPUTS = (
     'input[autocomplete="one-time-code"]',
     'input[inputmode="numeric"]',
     'input[aria-label*="code" i]',
+    'input[placeholder*="コード"]',
 )
-FIRST_NAME = ('input[aria-label="First name"]', 'input[placeholder="First name"]')
-LAST_NAME = ('input[aria-label="Last name"]', 'input[placeholder="Last name"]')
-BIRTH = ('[aria-label="Month"]', '[aria-label="Day"]', '[aria-label="Year"]')
+FIRST_NAME = (
+    'input[aria-label="First name"]',
+    'input[placeholder="First name"]',
+    'input[aria-label="名"]',
+    'input[aria-label="名前"]',
+)
+LAST_NAME = (
+    'input[aria-label="Last name"]',
+    'input[placeholder="Last name"]',
+    'input[aria-label="姓"]',
+    'input[aria-label="名字"]',
+)
+BIRTH = (
+    '[aria-label="Month"]',
+    '[aria-label="Day"]',
+    '[aria-label="Year"]',
+    '[aria-label="月"]',
+    '[aria-label="日"]',
+    '[aria-label="年"]',
+)
 BIRTH_LABELS = {"month": ("Month", "月", "月份"), "day": ("Day", "日"), "year": ("Year", "年")}
 COMPOSER = ("textarea", '[contenteditable="true"]', 'input[placeholder*="Message" i]')
 
 CONTINUE_RE = re.compile(
-    r"^(continue|继续|繼續|next|下一步|繼續下一步|continuar|continuer|weiter)$", re.I
+    r"^(continue|继续|繼續|next|下一步|繼續下一步|続行|次へ|continuar|continuer|weiter)$", re.I
 )
-CONFIRM_RE = re.compile(r"^(confirm|确认|確認|continue|继续|繼續|submit|提交)$", re.I)
+CONFIRM_RE = re.compile(r"^(confirm|确认|確認|continue|继续|繼續|submit|提交|確定|保存)$", re.I)
 CONSENT_RE = re.compile(
     r"get started with muse|by continuing, you agree|found a meta account|"
     r"continue with your meta account|使用你的 Meta 帳戶繼續|使用您的 Meta 帳戶繼續|"
-    r"發現與你資料相關聯|开始使用|開始使用|同意",
+    r"發現與你資料相關聯|开始使用|開始使用|同意|Meta アカウントで続行|"
+    r"はじめに|利用規約に同意",
     re.I,
 )
 WAITLIST_RE = re.compile(
     r"join the waitlist|waitlist|候补名单|候補名單|isn't available in your country|"
-    r"not available in your country|地区暂不支持|地區暫不支援|尚未在您所在的國家",
+    r"not available in your country|地区暂不支持|地區暫不支援|尚未在您所在的國家|"
+    r"待機リスト|お住まいの地域|ご利用いただけません",
     re.I,
 )
 ALREADY_RE = re.compile(
     r"this email is already connected to an account|already connected to an account|"
-    r"此邮箱已关联|该邮箱已关联|此電郵已連結|此電子郵件已連結|已連結至帳戶",
+    r"此邮箱已关联|该邮箱已关联|此電郵已連結|此電子郵件已連結|已連結至帳戶|"
+    r"既にアカウントに|このメールアドレスは既に",
     re.I,
 )
 RISK_RE = re.compile(
@@ -67,7 +91,8 @@ RISK_RE = re.compile(
     r"出错了|出錯了|连接错误|連線錯誤|请重试|請重試|暂时无法创建账户|暫時無法建立帳戶|"
     r"發生錯誤|发生错误|發生問題|"
     r"we couldn't complete that request|couldn't complete that request|"
-    r"無法完成該要求|无法完成该请求|无法完成此请求",
+    r"無法完成該要求|无法完成该请求|无法完成此请求|"
+    r"リクエストを完了できませんでした|エラーが発生しました|接続エラー|もう一度お試しください",
     re.I,
 )
 

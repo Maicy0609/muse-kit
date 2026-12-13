@@ -27,6 +27,25 @@ from .netip import detect_proxy
 
 Profile = dict[str, Any]
 
+# 浏览器语言/时区要跟"网页实际出口"一致；走网页代理时出口是 shifter 的地区，
+# 不是本机 IP，否则会出现"美国 IP + 日语浏览器"这种自相矛盾的指纹。
+REGION_LOCALE: dict[str, tuple[str, str]] = {
+    "us": ("en-US", "America/New_York"),
+    "ca": ("en-CA", "America/Toronto"),
+    "gb": ("en-GB", "Europe/London"),
+    "uk": ("en-GB", "Europe/London"),
+    "au": ("en-AU", "Australia/Sydney"),
+    "de": ("de-DE", "Europe/Berlin"),
+    "fr": ("fr-FR", "Europe/Paris"),
+    "jp": ("ja-JP", "Asia/Tokyo"),
+    "kr": ("ko-KR", "Asia/Seoul"),
+    "sg": ("en-SG", "Asia/Singapore"),
+    "tw": ("zh-TW", "Asia/Taipei"),
+    "hk": ("zh-HK", "Asia/Hong_Kong"),
+    "mo": ("zh-MO", "Asia/Macau"),
+    "cn": ("zh-CN", "Asia/Shanghai"),
+}
+
 
 class FpModules(NamedTuple):
     """tiny-py-fpbroser 的扁平模块（外部依赖，只能是 Any）。"""
@@ -73,7 +92,22 @@ def _fp_modules(src: str) -> FpModules | None:
     return FpModules(fpconfig, fpinit, fpprofiles, accept_language, find_browser, system_pac)
 
 
-def ensure_fp_profile(src: str, name: str) -> Profile | None:
+def apply_region(profile: Profile, region: str) -> Profile:
+    """把 profile 的语言/时区改成目标地区；region 为空则不动。"""
+    entry = REGION_LOCALE.get(region.strip().lower())
+    if entry is None:
+        return profile
+    locale, timezone_id = entry
+    browser = profile.setdefault("browser", {})
+    base = locale.split("-")[0]
+    languages = [locale, base] + (["en-US", "en"] if base != "en" else [])
+    browser["locale"] = locale
+    browser["timezone_id"] = timezone_id
+    browser["languages"] = languages
+    return profile
+
+
+def ensure_fp_profile(src: str, name: str, region: str = "") -> Profile | None:
     """取指纹 profile：同名文件在就复用（会话也留着），否则按出口 IP 新建。"""
     modules = _fp_modules(src)
     if modules is None:
@@ -83,14 +117,18 @@ def ensure_fp_profile(src: str, name: str) -> Profile | None:
     if target.exists():
         profile: Profile = json.loads(target.read_text(encoding="utf-8"))
         modules.profiles.upgrade_profile(target, profile)  # 补齐后续版本新增的字段
+        if region:
+            apply_region(profile, region)
+            modules.profiles.save_profile(target, profile)
         return profile
     path, created = modules.profiles.create_profile()
     if path != target:
         target.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
         path.unlink(missing_ok=True)
         created["name"] = safe
+        apply_region(created, region)
         modules.profiles.save_profile(target, created)
-    return Profile(created)
+    return dict(created)
 
 
 def _launch_fp(
@@ -192,13 +230,14 @@ def open_session(
     *,
     headless: bool | None = None,
     data_dir: pathlib.Path | None = None,
+    region: str = "",
 ) -> Session:
     """开一个会话：优先指纹 profile，退路是普通配置目录。
 
     给了 data_dir 就直接用那个目录（复用旧版留下的登录态），不做指纹注入。
     """
     headless = settings.headless if headless is None else headless
-    profile = None if data_dir is not None else ensure_fp_profile(settings.fp_src, name)
+    profile = None if data_dir is not None else ensure_fp_profile(settings.fp_src, name, region)
     if profile is not None:
         ctx, meta = _launch_fp(pw, profile, settings, headless)
         fingerprinted = True

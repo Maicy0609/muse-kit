@@ -136,7 +136,9 @@ def cmd_register(args: argparse.Namespace) -> int:
                 else:
                     profile = _new_profile_name()
                 log(f"===== 第 {round_index}/{args.rounds} 轮 | {email} | profile={profile} =====")
-                session = open_session(pw, profile, settings, headless=args.headless)
+                session = open_session(
+                    pw, profile, settings, headless=args.headless, region=args.shifter
+                )
                 flow = MuseFlow(
                     settings,
                     email=email,
@@ -245,7 +247,14 @@ def cmd_open(args: argparse.Namespace) -> int:
     )
 
     with sync_playwright() as pw:
-        session = open_session(pw, profile, settings, headless=args.headless, data_dir=data_dir)
+        session = open_session(
+            pw,
+            profile,
+            settings,
+            headless=args.headless,
+            data_dir=data_dir,
+            region=getattr(args, "shifter", "") or "",
+        )
         page = session.page
         try:
             entry = proxy_url(MUSE_URL, via) if via else MUSE_URL
