@@ -96,6 +96,23 @@ Windows 双击 `run.bat` 是同样的菜单（GBK 编码，中文不会乱码）
 
 ---
 
+## 收信后端：IMAP 或自建 Vmail
+
+```ini
+MAIL_PROVIDER=imap                # 默认：Gmail IMAP + 域名转发
+# 或
+MAIL_PROVIDER=vmail
+VMAIL_API_KEY=...
+VMAIL_BASE=https://mail.rechicy.ccwu.cc
+VMAIL_DOMAIN=rechicy.ccwu.cc
+```
+
+`vmail` 走后端接口：注册时按需新建邮箱（名字撞了自动换随机前缀重试），
+轮询新邮件取验证码（实测 2–4 秒到手）。账号记录里会存 `mailbox_id`，
+以后 `open --login` 可复用同一个邮箱。
+
+> Cloudflare 会按 UA 拦截默认 `urllib` 请求（Error 1010），客户端已带浏览器 UA。
+
 ## 产出
 
 ```

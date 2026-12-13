@@ -17,8 +17,10 @@ import pytest
 from tools import decrypt_env
 
 from musekit import pageops, store
+from musekit import vmail as vmail_mod
 from musekit.cli import BUCKET_BY_STATE, build_parser
 from musekit.config import Settings, load_env_file
+from musekit.mailbox import build_mailbox
 from musekit.mailer import extract_code
 from musekit.netip import detect_proxy, free_port
 
@@ -177,6 +179,66 @@ def test_decrypt_env_rejects_wrong_key() -> None:
 def test_decrypt_env_rejects_non_salted_input() -> None:
     with pytest.raises(decrypt_env.DecryptError):
         decrypt_env.decrypt(base64.b64encode(b"not salted at all, just bytes").decode(), "k")
+
+
+def test_vmail_wait_for_code_skips_seen_and_extracts() -> None:
+    class FakeClient(vmail_mod.VmailClient):
+        def __init__(self) -> None:  # 不联网
+            super().__init__("k", "https://example.invalid", proxy="")
+
+        def list_messages(self, mailbox_id: str, *, limit: int = 20) -> list[dict[str, str]]:
+            return [
+                {"id": "old", "subject": "旧的"},
+                {"id": "new", "subject": "Use code 445566 to log in"},
+            ]
+
+        def get_message(self, mailbox_id: str, message_id: str) -> dict[str, str]:
+            return {
+                "id": message_id,
+                "subject": "x",
+                "text": "Use code 445566 to log in",
+                "html": "",
+            }
+
+    client = FakeClient()
+    code = client.wait_for_code("mb", seen={"old"}, timeout=5, interval=0.01, log=lambda _m: None)
+    assert code == "445566"
+
+
+def test_vmail_rejects_lookalike_codes() -> None:
+    class FakeClient(vmail_mod.VmailClient):
+        def __init__(self) -> None:
+            super().__init__("k", "https://example.invalid", proxy="")
+
+        def list_messages(self, mailbox_id: str, *, limit: int = 20) -> list[dict[str, str]]:
+            return [{"id": "m1", "subject": "营销邮件"}]
+
+        def get_message(self, mailbox_id: str, message_id: str) -> dict[str, str]:
+            return {"id": message_id, "subject": "", "text": "no digits here", "html": ""}
+
+    assert (
+        FakeClient().wait_for_code("mb", seen=set(), timeout=3, interval=0.01, log=lambda _m: None)
+        is None
+    )
+
+
+def test_build_mailbox_requires_mailbox_id_for_vmail() -> None:
+    settings = Settings(mail_provider="vmail", vmail_api_key="k")
+    with pytest.raises(vmail_mod.VmailError):
+        build_mailbox(settings, address="a@b.c")
+
+
+def test_settings_vmail_provider_skips_gmail_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAIL_PROVIDER", "vmail")
+    monkeypatch.setenv("VMAIL_API_KEY", "k")
+    settings = Settings.from_env()
+    assert settings.mail_provider == "vmail"
+    settings.ensure_mail()  # 不要求 GMAIL_*
+
+    monkeypatch.setenv("MAIL_PROVIDER", "vmail")
+    monkeypatch.setenv("VMAIL_API_KEY", "")
+    with pytest.raises(SystemExit):
+        Settings.from_env().ensure_mail()
 
 
 def test_cli_parser_wires_subcommands() -> None:

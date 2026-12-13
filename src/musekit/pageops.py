@@ -65,7 +65,9 @@ RISK_RE = re.compile(
     r"something went wrong|connection error|try again|"
     r"can't create a new account right now|cannot create a new account right now|"
     r"出错了|出錯了|连接错误|連線錯誤|请重试|請重試|暂时无法创建账户|暫時無法建立帳戶|"
-    r"發生錯誤|发生错误|發生問題",
+    r"發生錯誤|发生错误|發生問題|"
+    r"we couldn't complete that request|couldn't complete that request|"
+    r"無法完成該要求|无法完成该请求|无法完成此请求",
     re.I,
 )
 

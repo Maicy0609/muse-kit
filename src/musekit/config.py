@@ -54,6 +54,11 @@ class Settings:
     mail_domain: str = ""
     local_proxy: str | None = None  # None = 自动探测；"" = 不探测
     fp_src: str = ""
+    mail_provider: str = "imap"  # imap | vmail
+    vmail_api_key: str = ""
+    vmail_base: str = "https://mail.rechicy.ccwu.cc"
+    vmail_domain: str = ""
+    vmail_local_part: str = ""
     headless: bool = False
     imap_host: str = "imap.gmail.com"
     imap_port: int = 993
@@ -86,10 +91,20 @@ class Settings:
             imap_host=os.environ.get("MAIL_IMAP_HOST", "imap.gmail.com").strip()
             or "imap.gmail.com",
             imap_port=int(os.environ.get("MAIL_IMAP_PORT", "993") or 993),
+            mail_provider=(os.environ.get("MAIL_PROVIDER", "imap").strip().lower() or "imap"),
+            vmail_api_key=os.environ.get("VMAIL_API_KEY", "").strip(),
+            vmail_base=(os.environ.get("VMAIL_BASE", "").strip() or "https://mail.rechicy.ccwu.cc"),
+            vmail_domain=os.environ.get("VMAIL_DOMAIN", "").strip(),
+            vmail_local_part=os.environ.get("VMAIL_LOCAL_PART", "").strip(),
             headless=_flag("MUSEKIT_HEADLESS"),
         )
 
     def ensure_mail(self) -> None:
+        """校验当前收信后端需要的凭据（vmail 只看 API Key）。"""
+        if self.mail_provider == "vmail":
+            if not self.vmail_api_key:
+                raise SystemExit("MAIL_PROVIDER=vmail 但缺少 VMAIL_API_KEY")
+            return
         missing = [
             k
             for k, v in (

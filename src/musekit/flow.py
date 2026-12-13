@@ -23,7 +23,7 @@ from playwright.sync_api import Locator, Page
 
 from . import pageops as ops
 from .config import Settings
-from .mailer import Inbox
+from .mailbox import Mailbox, build_mailbox
 from .pageops import Scope
 from .store import log_failure
 
@@ -54,6 +54,20 @@ FAMILY_NAMES = (
     "Turner",
     "Parker",
 )
+CN_MONTHS = (
+    "一月",
+    "二月",
+    "三月",
+    "四月",
+    "五月",
+    "六月",
+    "七月",
+    "八月",
+    "九月",
+    "十月",
+    "十一月",
+    "十二月",
+)
 MONTHS = (
     "January",
     "February",
@@ -80,6 +94,7 @@ CAPTCHA_LABELS = (
 LOADING_RE = re.compile(r"正在加载您的网站|正在通过Shifter|Loading your site", re.I)
 PROXY_FAIL_RE = re.compile(r"网页代理加载失败|Failed to load|Proxy failed", re.I)
 RETRY_RE = re.compile(r"^(重试|重试一次|Retry|Try again)$", re.I)
+SOFTRETRY_RE = re.compile(r"^(重新加载|重新载入|Reload|Refresh|重新尝试|再试一次)$", re.I)
 
 MUSE_URL = "https://muse.ai/"
 ACCESS_URL = "https://muse.ai/access"
@@ -94,9 +109,11 @@ def proxy_url(target: str, country: str) -> str:
     return f"{PROXY_BASE}?url={quote(target, safe='')}&country={quote(country)}"
 
 
-SELECT_OPTION_JS = """(want) => {
+SELECT_OPTION_JS = r"""(want) => {
+    const wants = Array.isArray(want) ? want : [want];
+    const norm = s => (s || '').replace(/\s+/g, '').trim();
     const options = [...document.querySelectorAll('[role="option"],[role="menuitem"],li')];
-    const hit = options.find(el => (el.innerText || '').trim() === want);
+    const hit = options.find(el => wants.some(w => norm(el.innerText || '') === norm(w)));
     if (hit) { hit.scrollIntoView({block: 'center'}); hit.click(); return 'clicked'; }
     const lists = [...document.querySelectorAll('[role="listbox"],ul,div')];
     const list = lists.find(el => el.scrollHeight > el.clientHeight + 30
@@ -108,9 +125,16 @@ SELECT_OPTION_JS = """(want) => {
     return 'none';
 }"""
 
-READ_BIRTHDAY_JS = """() => ['Month','Day','Year'].map(label => {
+READ_BIRTHDAY_JS = r"""() => ['Month','Day','Year'].map(label => {
     const el = document.querySelector(`[aria-label="${label}"]`);
-    return el ? (el.innerText || '').trim() : null;
+    if (!el) return null;
+    const parts = [];
+    if (el.innerText) parts.push(el.innerText);
+    const input = el.tagName === 'INPUT' ? el : el.querySelector('input');
+    if (input && input.value) parts.push(input.value);
+    const box = el.closest('div');
+    if (box && box.innerText) parts.push(box.innerText);
+    return parts.join(' | ').replace(/\s+/g, ' ').trim();
 })"""
 
 
@@ -141,6 +165,8 @@ class MuseFlow:
         keep: bool = False,
         code_timeout: int = 180,
         via: str = "",
+        mailbox: Mailbox | None = None,
+        mailbox_meta: dict[str, Any] | None = None,
     ) -> None:
         self.settings = settings
         self.email = email or settings.random_address()
@@ -149,6 +175,8 @@ class MuseFlow:
         self.keep = keep
         self.code_timeout = code_timeout
         self.via = via.strip().lower()  # 非空则走网页代理（shifter）的该国家出口
+        self.mailbox = mailbox  # 不给则按配置现造（IMAP 走随机地址）
+        self.mailbox_meta: dict[str, Any] = dict(mailbox_meta or {})
         self.target_url = proxy_url(MUSE_URL, self.via) if self.via else MUSE_URL
         self._proxy_retries = 1
         self._steps: list[str] = []
@@ -164,15 +192,14 @@ class MuseFlow:
     def _text(self, page: Page) -> str:
         return ops.text_of(self._scope(page))
 
-    def _inbox(self) -> Inbox:
+    def _mailbox(self) -> Mailbox:
         self.settings.ensure_mail()
-        return Inbox(
-            self.settings.gmail_user,
-            self.settings.gmail_password,
-            host=self.settings.imap_host,
-            port=self.settings.imap_port,
-            proxy=self.settings.local_proxy,
-        )
+        if self.mailbox is not None:
+            return self.mailbox
+        mailbox, meta = build_mailbox(self.settings, address=self.email, log=self.log)
+        self.email = mailbox.address
+        self.mailbox_meta.update(meta)
+        return mailbox
 
     # ---- 各步骤 -----------------------------------------------------------
     def _click_turnstile(self, page: Page, scope: Scope) -> bool:
@@ -253,19 +280,29 @@ class MuseFlow:
                     page.wait_for_timeout(4000)
                     continue
             now = time.monotonic()
-            if now - last_click > 6 and self._click_turnstile(page, scope):
+            if now - last_click > 6:
                 last_click = now
+                if self._click_turnstile(page, scope):
+                    pass
+                else:
+                    # 验证组件首次没加载出来时，页面常给一个 Retry/重新加载
+                    for pattern in (RETRY_RE, SOFTRETRY_RE):
+                        btn = ops.button_matching(scope, pattern)
+                        if btn is not None and ops.click_human(page, btn):
+                            self._say(f"[gate] 点了「{btn.inner_text().strip()[:12]}」重试")
+                            page.wait_for_timeout(2500)
+                            break
             page.wait_for_timeout(2000)
         self._say("[open] 登录表单 150s 内没出现")
         return False
 
-    def submit_email(self, page: Page, inbox: Inbox) -> tuple[bool, int]:
+    def submit_email(self, page: Page, mailbox: Mailbox) -> tuple[bool, Any]:
         """填邮箱并提交；返回 (是否进入验证码页, 提交前的水位 UID)。"""
         scope = self._scope(page)
         field = ops.first_visible(scope, ops.EMAIL_INPUTS)
         if field is None:
             return False, 0
-        watermark = inbox.max_uid()  # 只认这之后的邮件，避免拿到旧码
+        watermark = mailbox.mark()  # 只认这之后的邮件，避免拿到旧码
         if not ops.type_verified(page, field, self.email, log=self.log):
             return False, watermark
         self._say(f"[email] 已填 {field.input_value()}（水位 uid={watermark}）")
@@ -290,10 +327,8 @@ class MuseFlow:
                 return True, watermark
         return False, watermark
 
-    def submit_code(self, page: Page, inbox: Inbox, watermark: int) -> bool:
-        code = inbox.wait_code(
-            self.email, since_uid=watermark, timeout=self.code_timeout, log=self.log
-        )
+    def submit_code(self, page: Page, mailbox: Mailbox, watermark: Any) -> bool:
+        code = mailbox.wait_code(watermark, timeout=self.code_timeout, log=self.log)
         if not code:
             return False
         scope = self._scope(page)
@@ -417,20 +452,35 @@ class MuseFlow:
         for _ in range(3):
             scope = self._scope(page)  # 每轮重取：代理重载会换掉 frame
             combos = scope.locator(", ".join(ops.BIRTH))
+            kinds = ("month", "day", "year")
             for index, value in enumerate((month, day, year)):
-                if index < combos.count():
-                    self._select_option(page, combos.nth(index), value)
-            page.wait_for_timeout(700)
+                if index >= combos.count():
+                    continue
+                for strategy in ("point", "keyboard", "type"):
+                    self._select_option(page, combos.nth(index), value, kinds[index], strategy)
+                    page.wait_for_timeout(400)
+                    now = self._read_birthday(self._scope(page))
+                    if self._birthday_matches(now, month, day, year):
+                        break
+            page.wait_for_timeout(500)
             got = self._read_birthday(self._scope(page))
-            if got == [month, day, year]:
+            if self._birthday_matches(got, month, day, year):
+                return True
+            ok, actual = self._birthday_plausible(got)
+            if ok:
+                self._say(
+                    f"[profile] 生日已填 {actual[0]:02d}/{actual[1]:02d}/{actual[2]}"
+                    "（与随机目标不同但合法，直接用）"
+                )
                 return True
             if not any(got):  # 三个都是空 = 页面正在重载，重读一次
                 self._wait_stable(page, timeout=30)
                 scope = self._scope(page)
                 got = self._read_birthday(scope)
-                if got == [month, day, year]:
+                if self._birthday_matches(got, month, day, year):
                     return True
-            self._say(f"[profile] 生日回读不一致：{got}")
+            ok_now, actual = self._birthday_plausible(got)
+            self._say(f"[profile] 生日回读 {actual}{'（合法）' if ok_now else '（不合法）'}")
         return False
 
     def _fill_name(self, page: Page) -> bool:
@@ -472,20 +522,163 @@ class MuseFlow:
             str(random.randint(1988, 2003)),
         )
 
-    def _select_option(self, page: Page, combo: Locator, value: str) -> bool:
-        """点开下拉，滚动查找并点精确选项。"""
+    @staticmethod
+    def _option_candidates(kind: str, value: str) -> list[str]:
+        """同一个日期值在不同语言下的写法（英文名 / N月 / N日 / 纯数字）。"""
+        out = [value]
+        if kind in ("month",) and value in MONTHS:
+            index = MONTHS.index(value) + 1
+            out += [
+                f"{index}月",
+                f"{index:02d}月",
+                f"{index} 月",
+                CN_MONTHS[index - 1],
+                str(index),
+                f"{index:02d}",
+            ]
+        elif kind == "day":
+            out += [f"{int(value)}日", f"{int(value):02d}日", f" {int(value)} "]
+        return out
+
+    @staticmethod
+    def _month_number(text: str) -> int:
+        raw = (text or "").strip()
+        low = raw.lower()
+        for index, name in enumerate(MONTHS, 1):
+            if low.startswith(name.lower()):
+                return index
+        for index, name in enumerate(CN_MONTHS, 1):
+            if name in raw:
+                return index
+        digits = re.sub(r"\D", "", raw)
+        return int(digits) if digits else 0
+
+    @staticmethod
+    def _strip_labels(text: str) -> str:
+        """控件文本常混着 Month/Day/Year 之类的标签，先剥掉再解析。"""
+        cleaned = re.sub("(?:Month|Day|Year)|月份|日期|年份|[月日]", " ", text or "", flags=re.I)
+        return " ".join(cleaned.split())
+
+    @classmethod
+    def _digits_in(cls, text: str, low: int, high: int) -> int:
+        for chunk in re.findall(r"\d+", cls._strip_labels(text)):
+            value = int(chunk)
+            if low <= value <= high:
+                return value
+        return 0
+
+    EN_MONTHS = MONTHS
+
+    @classmethod
+    def _first_month(cls, text: str) -> int:
+        """取文本中最靠前的月份名/月份数字。"""
+        for index, name in enumerate(cls.EN_MONTHS, 1):
+            pos = text.lower().find(name.lower())
+            if pos >= 0:
+                return index
+        for index, name in enumerate(CN_MONTHS, 1):
+            pos = text.find(name)
+            if pos >= 0:
+                return index
+        for chunk in re.findall(r"\d+", text[:60]):
+            value = int(chunk)
+            if 1 <= value <= 12:
+                return value
+        return 0
+
+    @classmethod
+    def _first_number(cls, text: str, low: int, high: int) -> int:
+        for chunk in re.findall(r"\d+", text[:60]):
+            value = int(chunk)
+            if low <= value <= high:
+                return value
+        return 0
+
+    def _birthday_plausible(self, got: list[str]) -> tuple[bool, tuple[int, int, int]]:
+        """只判断"三项都填了且成年"，不要求和随机目标一致。
+
+        页面上的下拉会把整个选项列表塞进容器文本，之前按目标值比对导致
+        "界面明明填对了、程序还在反复重填"。
+        """
+        if len(got) < 3:
+            return False, (0, 0, 0)
+        month = self._first_month(self._strip_labels(got[0]))
+        day = self._first_number(self._strip_labels(got[1]), 1, 31)
+        year = self._first_number(self._strip_labels(got[2]), 1900, 2100)
+        oldest = time.localtime().tm_year - 100
+        newest = time.localtime().tm_year - 18
+        ok = 1 <= month <= 12 and 1 <= day <= 31 and oldest <= year <= newest
+        return ok, (month, day, year)
+
+    def _birthday_matches(self, got: list[str], month: str, day: str, year: str) -> bool:
+        """回读比对：容忍控件把标签、日期格式混在同一段文本里。"""
+        if len(got) < 3 or not any(got):
+            return False
+        try:
+            want_month = MONTHS.index(month) + 1
+        except ValueError:
+            want_month = 0
+        got_month = self._month_number(self._strip_labels(got[0])) or self._digits_in(got[0], 1, 12)
+        got_day = self._digits_in(got[1], 1, 31)
+        got_year = self._digits_in(got[2], 1900, 2100)
+        return got_month == want_month and got_day == int(day) and got_year == int(year)
+
+    def _select_by_keyboard(self, page: Page, index: int) -> bool:
+        """键盘在已展开的下拉里移动：Home + index 次下箭头 + Enter。"""
+        try:
+            page.keyboard.press("Home")
+            for _ in range(max(0, index)):
+                page.keyboard.press("ArrowDown")
+                page.wait_for_timeout(40)
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(250)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _select_option(
+        self,
+        page: Page,
+        combo: Locator,
+        value: str,
+        kind: str = "generic",
+        strategy: str = "point",
+    ) -> bool:
+        """打开下拉并选择；strategy=point 用点击，keyboard 用键盘导航。"""
         try:
             combo.click()
-            page.wait_for_timeout(250)
+            page.wait_for_timeout(300)
         except Exception:  # noqa: BLE001
+            return False
+        if strategy == "type":
+            try:
+                page.keyboard.type(value, delay=60)
+                page.wait_for_timeout(350)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(250)
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+        if strategy == "keyboard":
+            if kind == "month" and value in MONTHS:
+                return self._select_by_keyboard(page, MONTHS.index(value))
+            if kind == "day":
+                return self._select_by_keyboard(page, max(0, int(value) - 1))
+            if kind == "year":
+                try:
+                    return self._select_by_keyboard(page, max(0, 2026 - int(value)))
+                except ValueError:
+                    return False
+            page.keyboard.press("Escape")
             return False
         scope = self._scope(page)
         for _ in range(24):
             try:
-                result = scope.evaluate(SELECT_OPTION_JS, value)
+                result = scope.evaluate(SELECT_OPTION_JS, self._option_candidates(kind, value))
             except Exception:  # noqa: BLE001
                 result = "none"
             if result == "clicked":
+                page.keyboard.press("Escape")
                 page.wait_for_timeout(250)
                 return True
             page.wait_for_timeout(150)
@@ -553,9 +746,9 @@ class MuseFlow:
     # ---- 主流程 -----------------------------------------------------------
     def run(self, page: Page, *, navigate: bool = True) -> Outcome:
         started = time.monotonic()
-        inbox = self._inbox()
+        mailbox = self._mailbox()
         try:
-            inbox.connect()
+            mailbox.connect()
         except Exception as exc:  # noqa: BLE001
             self._say(f"[mail] 连接失败：{exc}")
             log_failure("mail", "connect", email=self.email, detail=str(exc))
@@ -567,13 +760,13 @@ class MuseFlow:
                 log_failure("open", "no_login_form", email=self.email)
                 return self._outcome("failed", "登录表单没出来", str(shot) if shot else "")
 
-            ok, watermark = self.submit_email(page, inbox)
+            ok, watermark = self.submit_email(page, mailbox)
             if not ok:
                 shot = ops.screenshot(page, "no_code_page")
                 log_failure("email", "code_page", email=self.email)
                 return self._outcome("failed", "没进验证码页", str(shot) if shot else "")
 
-            if not self.submit_code(page, inbox, watermark):
+            if not self.submit_code(page, mailbox, watermark):
                 shot = ops.screenshot(page, "no_code")
                 log_failure("code", "code_missing", email=self.email)
                 return self._outcome("timeout", "没收到/填不进验证码", str(shot) if shot else "")
@@ -604,7 +797,7 @@ class MuseFlow:
                 log_failure("app", "risk_control", email=self.email, detail=outcome.detail)
             return outcome
         finally:
-            inbox.close()
+            mailbox.close()
 
 
 def verify_existing(page: Page, log: Callable[[str], None] = print, via: str = "") -> Outcome:

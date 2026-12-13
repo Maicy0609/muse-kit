@@ -31,6 +31,7 @@ from . import store
 from .browser import delete_profile_files, ensure_fp_profile, open_session
 from .config import DATA_DIR, LOG_DIR, PROJECT_ROOT, Settings, ensure_dirs
 from .flow import MUSE_URL, MuseFlow, Outcome, proxy_url, verify_existing
+from .mailbox import build_mailbox
 from .mailer import Inbox, extract_code
 from .netip import detect_proxy, public_ip
 
@@ -63,7 +64,13 @@ def _new_profile_name(prefix: str = "muse") -> str:
     return f"{prefix}-{time.strftime('%m%d%H%M%S')}-{int(time.time() * 1000) % 1000:03d}"
 
 
-def _describe(outcome: Outcome, log: RunLog, email: str, profile: str) -> str:
+def _describe(
+    outcome: Outcome,
+    log: RunLog,
+    email: str,
+    profile: str,
+    mailbox_meta: dict[str, Any] | None = None,
+) -> str:
     bucket = BUCKET_BY_STATE.get(outcome.state)
     if bucket:
         path, count, created = store.save_record(
@@ -74,6 +81,7 @@ def _describe(outcome: Outcome, log: RunLog, email: str, profile: str) -> str:
                 "profile": profile,
                 "detail": outcome.detail[:160],
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                **(mailbox_meta or {}),
             },
         )
         action = "新增" if created else "更新"
@@ -102,7 +110,25 @@ def cmd_register(args: argparse.Namespace) -> int:
                 if _stop_file().exists():
                     log("[stop] 发现 data/STOP，立刻退出")
                     break
-                email = args.login or settings.random_address()
+                email = args.login or ""
+                mailbox = None
+                mailbox_meta: dict[str, Any] = {}
+                if settings.mail_provider == "vmail":
+                    record = store.find_record(args.login) if args.login else None
+                    try:
+                        mailbox, mailbox_meta = build_mailbox(
+                            settings,
+                            address=args.login,
+                            mailbox_id=str((record or {}).get("mailbox_id", "")),
+                            log=log,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"[mail] Vmail 邮箱准备失败：{exc}")
+                        store.log_failure("mail", "vmail", email=args.login, detail=str(exc))
+                        break
+                    email = mailbox.address
+                elif not args.login:
+                    email = settings.random_address()
                 if args.profile:
                     profile = args.profile
                 elif args.login:
@@ -118,13 +144,15 @@ def cmd_register(args: argparse.Namespace) -> int:
                     log=log,
                     code_timeout=args.code_timeout,
                     via=args.shifter,
+                    mailbox=mailbox,
+                    mailbox_meta=mailbox_meta,
                 )
                 try:
                     outcome = flow.run(session.page)
                 finally:
                     if not args.keep:
                         session.close()
-                state = _describe(outcome, log, email, session.profile)
+                state = _describe(outcome, log, email, session.profile, mailbox_meta)
                 results.append(state)
                 log(f"[round {round_index}] {state} | {outcome.detail[:80]}")
                 if state != "usable":
