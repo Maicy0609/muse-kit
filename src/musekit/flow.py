@@ -370,13 +370,12 @@ SELECT_OPTION_JS = r"""(want) => {
 READ_BIRTHDAY_JS = r"""() => ['Month','Day','Year'].map(label => {
     const el = document.querySelector(`[aria-label="${label}"]`);
     if (!el) return null;
-    const parts = [];
-    if (el.innerText) parts.push(el.innerText);
-    const input = el.tagName === 'INPUT' ? el : el.querySelector('input');
-    if (input && input.value) parts.push(input.value);
-    const box = el.closest('div');
-    if (box && box.innerText) parts.push(box.innerText);
-    return parts.join(' | ').replace(/\s+/g, ' ').trim();
+    if (el.tagName === 'INPUT' && el.value) return el.value;
+    const lines = (el.innerText || '').split('
+')
+        .map(t => t.trim())
+        .filter(t => t && !/^(Month|Day|Year|月|日|年)$/i.test(t));
+    return lines.length ? lines[lines.length - 1] : '';
 })"""
 
 
@@ -690,41 +689,56 @@ class MuseFlow:
                 return "risk"
         return "timeout"
 
+    def _birthday_values(self, page: Page) -> tuple[bool, tuple[int, int, int]]:
+        """回读当前显示的三项，并判断是否合法成年。"""
+        got = self._read_birthday(self._scope(page))
+        if len(got) < 3:
+            return False, (0, 0, 0)
+        month = self._first_month(self._strip_labels(got[0]))
+        day = self._first_number(self._strip_labels(got[1]), 1, 31)
+        year = self._first_number(self._strip_labels(got[2]), 1900, 2100)
+        newest = time.localtime().tm_year - 18
+        ok = 1 <= month <= 12 and 1 <= day <= 31 and 1900 <= year <= newest
+        return ok, (month, day, year)
+
     def _fill_birthday(self, page: Page) -> bool:
+        """逐个字段选择，直到回读显示的三项合法且成年。
+
+        受限于页面实现（自定义下拉、Confirm 在未成年时也是蓝色的），只能以
+        "显示值"为准：Month 显示 December、Year 显示 2026 这种默认值必须被改掉。
+        """
         month, day, year = self._pick_birthday()
-        for _ in range(3):
-            scope = self._scope(page)  # 每轮重取：代理重载会换掉 frame
+        kinds = ("month", "day", "year")
+        wanted = (month, day, year)
+        for attempt in range(3):
+            scope = self._scope(page)
             combos = scope.locator(", ".join(ops.BIRTH))
-            kinds = ("month", "day", "year")
-            for index, value in enumerate((month, day, year)):
-                if index >= combos.count():
-                    continue
-                for strategy in ("native", "point", "keyboard", "type"):
+            if combos.count() < 3:
+                return False
+            for index, value in enumerate(wanted):
+                for strategy in ("typeahead", "native", "point", "keyboard"):
                     self._select_option(page, combos.nth(index), value, kinds[index], strategy)
-                    page.wait_for_timeout(400)
-                    now = self._read_birthday(self._scope(page))
-                    if self._birthday_matches(now, month, day, year):
+                    page.wait_for_timeout(250)
+                    shown = self._read_birthday(self._scope(page))
+                    text = shown[index] if index < len(shown) else ""
+                    if self._field_ok(kinds[index], text, value):
                         break
-            page.wait_for_timeout(500)
-            got = self._read_birthday(self._scope(page))
-            if self._birthday_matches(got, month, day, year):
-                return True
-            ok, actual = self._birthday_plausible(got)
+            ok, actual = self._birthday_values(page)
             if ok:
-                self._say(
-                    f"[profile] 生日已填 {actual[0]:02d}/{actual[1]:02d}/{actual[2]}"
-                    "（与随机目标不同但合法，直接用）"
-                )
+                self._say(f"[profile] 生日已填 {actual[0]:02d}/{actual[1]:02d}/{actual[2]}")
                 return True
-            if not any(got):  # 三个都是空 = 页面正在重载，重读一次
-                self._wait_stable(page, timeout=30)
-                scope = self._scope(page)
-                got = self._read_birthday(scope)
-                if self._birthday_matches(got, month, day, year):
-                    return True
-            ok_now, actual = self._birthday_plausible(got)
-            self._say(f"[profile] 生日回读 {actual}{'（合法）' if ok_now else '（不合法）'}")
+            self._say(f"[profile] 第{attempt + 1}轮后仍不合法：{actual}")
         return False
+
+    def _field_ok(self, kind: str, shown: str, value: str) -> bool:
+        """单字段校验：显示值是否等于期望值。"""
+        text = self._strip_labels(shown or "")
+        if kind == "month":
+            want = MONTHS.index(value) + 1 if value in MONTHS else 0
+            return self._first_month(text) == want
+        if kind == "day":
+            return self._first_number(text, 1, 31) == int(value)
+        return self._first_number(text, 1900, 2100) == int(value)
 
     def _fill_name(self, page: Page) -> bool:
         first, last = self._pick_name()
@@ -745,6 +759,12 @@ class MuseFlow:
         )
         self._say(f"[profile] 姓名 {first} {last}")
         return ok_first and ok_last
+
+    def _confirm_enabled(self, page: Page) -> bool:
+        """表单自带校验：Confirm 变蓝可用就说明必填项齐了（比读回文本可靠）。"""
+        scope = self._scope(page)
+        button = ops.button_matching(scope, ops.CONFIRM_RE)
+        return button is not None and button.is_enabled()
 
     def _confirm(self, page: Page) -> bool:
         scope = self._scope(page)
@@ -843,35 +863,6 @@ class MuseFlow:
                 return value
         return 0
 
-    def _birthday_plausible(self, got: list[str]) -> tuple[bool, tuple[int, int, int]]:
-        """只判断"三项都填了且成年"，不要求和随机目标一致。
-
-        页面上的下拉会把整个选项列表塞进容器文本，之前按目标值比对导致
-        "界面明明填对了、程序还在反复重填"。
-        """
-        if len(got) < 3:
-            return False, (0, 0, 0)
-        month = self._first_month(self._strip_labels(got[0]))
-        day = self._first_number(self._strip_labels(got[1]), 1, 31)
-        year = self._first_number(self._strip_labels(got[2]), 1900, 2100)
-        oldest = time.localtime().tm_year - 100
-        newest = time.localtime().tm_year - 18
-        ok = 1 <= month <= 12 and 1 <= day <= 31 and oldest <= year <= newest
-        return ok, (month, day, year)
-
-    def _birthday_matches(self, got: list[str], month: str, day: str, year: str) -> bool:
-        """回读比对：容忍控件把标签、日期格式混在同一段文本里。"""
-        if len(got) < 3 or not any(got):
-            return False
-        try:
-            want_month = MONTHS.index(month) + 1
-        except ValueError:
-            want_month = 0
-        got_month = self._month_number(self._strip_labels(got[0])) or self._digits_in(got[0], 1, 12)
-        got_day = self._digits_in(got[1], 1, 31)
-        got_year = self._digits_in(got[2], 1900, 2100)
-        return got_month == want_month and got_day == int(day) and got_year == int(year)
-
     def _select_by_keyboard(self, page: Page, index: int) -> bool:
         """键盘在已展开的下拉里移动：Home + index 次下箭头 + Enter。"""
         try:
@@ -899,6 +890,19 @@ class MuseFlow:
             page.wait_for_timeout(300)
         except Exception:  # noqa: BLE001
             return False
+        if strategy == "typeahead":
+            try:
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Backspace")
+                for char in value:
+                    page.keyboard.type(char, delay=70)
+                    page.wait_for_timeout(120)
+                page.wait_for_timeout(400)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(300)
+                return True
+            except Exception:  # noqa: BLE001
+                return False
         if strategy == "native":
             try:
                 element = combo
@@ -909,7 +913,7 @@ class MuseFlow:
                     element = inner.first
                 for label in self._option_candidates(kind, value):
                     try:
-                        element.select_option(label=label, timeout=2000)
+                        element.select_option(label=label, timeout=1200)
                         return True
                     except Exception:  # noqa: BLE001
                         continue
@@ -920,7 +924,7 @@ class MuseFlow:
                     index = max(0, int(value) - 1)
                 elif kind == "year":
                     index = max(0, 2026 - int(value))
-                element.select_option(index=index, timeout=2000)
+                element.select_option(index=index, timeout=1200)
                 return True
             except Exception:  # noqa: BLE001
                 return False
@@ -946,7 +950,16 @@ class MuseFlow:
             page.keyboard.press("Escape")
             return False
         scope = self._scope(page)
-        for _ in range(24):
+        try:
+            scope.evaluate("""() => {
+                for (const el of document.querySelectorAll('[role="listbox"],ul,div')) {
+                    if (el.scrollHeight > el.clientHeight + 30) el.scrollTop = 0;
+                }
+            }""")
+            page.wait_for_timeout(200)
+        except Exception:  # noqa: BLE001
+            pass
+        for _ in range(30):
             try:
                 result = scope.evaluate(SELECT_OPTION_JS, self._option_candidates(kind, value))
             except Exception:  # noqa: BLE001
