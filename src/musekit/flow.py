@@ -12,6 +12,7 @@ License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
 
 from __future__ import annotations
 
+import contextlib
 import random
 import re
 import time
@@ -358,20 +359,31 @@ def proxy_url(target: str, country: str, site: str = "shifter") -> str:
     return f"{base}?url={quote(target, safe='')}&country={quote(country)}"
 
 
-SELECT_OPTION_JS = r"""(want) => {
+FIND_OPTION_JS = r"""(want) => {
     const wants = Array.isArray(want) ? want : [want];
-    const norm = s => (s || '').replace(/\s+/g, '').trim();
-    const options = [...document.querySelectorAll('[role="option"],[role="menuitem"],li')];
-    const hit = options.find(el => wants.some(w => norm(el.innerText || '') === norm(w)));
-    if (hit) { hit.scrollIntoView({block: 'center'}); hit.click(); return 'clicked'; }
+    const norm = s => (s || '').replace(/\s+/g, '');
+    const opts = [...document.querySelectorAll('[role="option"],[role="menuitem"],li')];
+    const hit = opts.find(el => wants.some(w => norm(el.innerText || '') === norm(w)));
+    if (hit) {
+        hit.scrollIntoView({block: 'center'});
+        const r = hit.getBoundingClientRect();
+        return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+    }
     const lists = [...document.querySelectorAll('[role="listbox"],ul,div')];
     const list = lists.find(el => el.scrollHeight > el.clientHeight + 30
         && el.querySelector('[role="option"]'));
     if (list) {
-        list.scrollTop += Math.max(140, list.clientHeight * 0.8);
-        return 'scrolled';
+        const before = list.scrollTop;
+        list.scrollTop = before + Math.max(120, list.clientHeight * 0.8);
+        return {scrolled: list.scrollTop !== before};
     }
-    return 'none';
+    return null;
+}"""
+
+SCROLL_TOP_JS = r"""() => {
+    for (const el of document.querySelectorAll('[role="listbox"],ul,div')) {
+        if (el.scrollHeight > el.clientHeight + 30) el.scrollTop = 0;
+    }
 }"""
 
 READ_BIRTHDAY_JS = r"""() => ['Month','Day','Year'].map(label => {
@@ -548,34 +560,44 @@ class MuseFlow:
         return False
 
     def submit_email(self, page: Page, mailbox: Mailbox) -> tuple[bool, Any]:
-        """填邮箱并提交；返回 (是否进入验证码页, 提交前的水位 UID)。"""
-        scope = self._scope(page)
-        field = ops.first_visible(scope, ops.EMAIL_INPUTS)
-        if field is None:
-            return False, 0
-        watermark = mailbox.mark()  # 只认这之后的邮件，避免拿到旧码
-        if not ops.type_verified(page, field, self.email, log=self.log):
-            return False, watermark
-        self._say(f"[email] 已填 {field.input_value()}（水位 uid={watermark}）")
-        page.wait_for_timeout(400)
+        """填邮箱并提交；返回 (是否进入验证码页, 提交前的水位)。
+
+        网页代理会在提交前后重载页面，frame 被替换，所以每轮都要重新定位输入框，
+        回车与点按钮交替尝试，任何一次跳到验证码页就算成功。
+        """
+        watermark = mailbox.mark()
 
         def code_page_ready() -> bool:
             return ops.has_any(self._scope(page), ops.CODE_INPUTS)
 
-        if ops.wait_until(page, code_page_ready, timeout=6, log=self.log, label="提交前检查"):
-            return True, watermark
+        for attempt in range(1, 4):
+            scope = self._scope(page)
+            field = ops.first_visible(scope, ops.EMAIL_INPUTS)
+            if field is None:
+                page.wait_for_timeout(3000)
+                continue
+            if field.input_value() != self.email and not ops.type_verified(
+                page, field, self.email, log=self.log
+            ):
+                page.wait_for_timeout(1500)
+                continue
+            self._say(f"[email] 已填 {field.input_value()}（水位 {watermark}）")
+            page.wait_for_timeout(300)
 
-        # 回车优先：表单原生 submit，最不容易被浮层/动画干扰
-        field.press("Enter")
-        self._say("[email] 已回车提交")
-        if ops.wait_until(page, code_page_ready, timeout=15, log=self.log, label="验证码页"):
-            return True, watermark
-
-        button = ops.button_matching(scope, ops.CONTINUE_RE)
-        if button is not None and ops.click_human(page, button):
-            self._say("[email] 回车没反应，改点 Continue")
-            if ops.wait_until(page, code_page_ready, timeout=20, log=self.log, label="验证码页"):
+            with contextlib.suppress(Exception):  # frame 可能已失效
+                field.press("Enter")
+            self._say(f"[email] 第{attempt}次提交：回车")
+            if ops.wait_until(page, code_page_ready, timeout=10, log=self.log, label="验证码页"):
                 return True, watermark
+
+            button = ops.button_matching(self._scope(page), ops.CONTINUE_RE)
+            if button is not None and ops.click_human(page, button):
+                self._say(f"[email] 第{attempt}次提交：点继续")
+                if ops.wait_until(
+                    page, code_page_ready, timeout=12, log=self.log, label="验证码页"
+                ):
+                    return True, watermark
+            page.wait_for_timeout(2000)
         return False, watermark
 
     def submit_code(self, page: Page, mailbox: Mailbox, watermark: Any) -> bool:
@@ -916,6 +938,7 @@ class MuseFlow:
             page.wait_for_timeout(300)
         except Exception:  # noqa: BLE001
             return False
+        candidates = self._option_candidates(kind, value)
         if strategy == "typeahead":
             try:
                 page.keyboard.press("Control+A")
@@ -976,25 +999,23 @@ class MuseFlow:
             page.keyboard.press("Escape")
             return False
         scope = self._scope(page)
-        try:
-            scope.evaluate("""() => {
-                for (const el of document.querySelectorAll('[role="listbox"],ul,div')) {
-                    if (el.scrollHeight > el.clientHeight + 30) el.scrollTop = 0;
-                }
-            }""")
-            page.wait_for_timeout(200)
-        except Exception:  # noqa: BLE001
-            pass
-        for _ in range(30):
+        with contextlib.suppress(Exception):
+            scope.evaluate(SCROLL_TOP_JS)
+        page.wait_for_timeout(150)
+        for _ in range(16):
             try:
-                result = scope.evaluate(SELECT_OPTION_JS, self._option_candidates(kind, value))
+                hit = self._scope(page).evaluate(FIND_OPTION_JS, candidates)
             except Exception:  # noqa: BLE001
-                result = "none"
-            if result == "clicked":
-                page.keyboard.press("Escape")
+                break
+            if isinstance(hit, dict) and "x" in hit:
+                page.mouse.move(hit["x"], hit["y"], steps=4)
+                page.wait_for_timeout(80)
+                page.mouse.click(hit["x"], hit["y"])
                 page.wait_for_timeout(250)
                 return True
-            page.wait_for_timeout(150)
+            if not (isinstance(hit, dict) and hit.get("scrolled")):
+                break
+            page.wait_for_timeout(120)
         page.keyboard.press("Escape")
         return False
 
