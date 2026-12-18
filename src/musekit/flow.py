@@ -590,7 +590,7 @@ class MuseFlow:
         watermark = mailbox.mark()
 
         def code_page_ready() -> bool:
-            return ops.has_any(self._scope(page), ops.CODE_INPUTS)
+            return ops.code_page_ready(self._scope(page))
 
         for attempt in range(1, 4):
             scope = self._scope(page)
@@ -627,16 +627,34 @@ class MuseFlow:
         if not code:
             return False
         scope = self._scope(page)
-        field = ops.first_visible(scope, ops.CODE_INPUTS)
-        if field is None:
-            self._say("[code] 找不到验证码输入框")
-            return False
-        if not ops.type_verified(page, field, code, rounds=3, delay_ms=40, log=self.log):
-            self._say("[code] 验证码填入失败")
-            return False
-        self._say(f"[code] 已填 {code}")
+        boxes = scope.locator('input[maxlength="1"]')
+        if boxes.count() >= 6:
+            # 港版是 6 个独立小格子：逐字键入，靠键盘自动推进
+            boxes.first.click()
+            page.wait_for_timeout(250)
+            page.keyboard.type(code, delay=90)
+            page.wait_for_timeout(700)
+            joined = "".join(boxes.nth(i).input_value() for i in range(6))
+            self._say(f"[code] 已填 {joined}（6 格）")
+            if joined != code:
+                self._say("[code] 6 格填值不一致，重填一次")
+                boxes.first.click()
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Backspace")
+                page.wait_for_timeout(200)
+                page.keyboard.type(code, delay=120)
+                page.wait_for_timeout(600)
+        else:
+            field = ops.first_visible(scope, ops.CODE_INPUTS)
+            if field is None:
+                self._say("[code] 找不到验证码输入框")
+                return False
+            if not ops.type_verified(page, field, code, rounds=3, delay_ms=40, log=self.log):
+                self._say("[code] 验证码填入失败")
+                return False
+            self._say(f"[code] 已填 {code}")
         page.wait_for_timeout(600)
-        button = ops.button_matching(scope, ops.CONFIRM_RE)
+        button = ops.button_matching(self._scope(page), ops.CONFIRM_RE)
         if button is not None:
             ops.click_human(page, button)
             self._say("[code] 已点确认")

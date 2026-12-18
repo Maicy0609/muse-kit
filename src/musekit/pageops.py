@@ -38,7 +38,26 @@ CODE_INPUTS = (
     'input[inputmode="numeric"]',
     'input[aria-label*="code" i]',
     'input[placeholder*="コード"]',
+    # 繁体/简体文案（港版是 6 个 maxlength=1 的小格子）
+    'input[aria-label*="驗證碼"]',
+    'input[aria-label*="验证码"]',
+    'input[aria-label*="代碼"]',
+    'input[aria-label*="代码"]',
+    'input[aria-label*="digit" i]',
+    'input[maxlength="1"]',
 )
+CODE_PAGE_RE = re.compile(
+    r"輸入代碼|输入代码|enter your code|enter the code|6\s*位數|6\s*位数|6-digit|"
+    r"verification code|驗證碼以|验证码以",
+    re.I,
+)
+
+
+def code_page_ready(scope: Scope) -> bool:
+    """是否已到验证码页：控件存在或文案出现。"""
+    return has_any(scope, CODE_INPUTS) or bool(CODE_PAGE_RE.search(text_of(scope)))
+
+
 FIRST_NAME = (
     'input[aria-label="First name"]',
     'input[placeholder="First name" i]',
