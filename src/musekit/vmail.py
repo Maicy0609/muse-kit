@@ -82,12 +82,25 @@ class VmailClient:
                 "User-Agent": USER_AGENT,
             },
         )
-        try:
-            raw = self._opener().open(request, timeout=self.timeout).read()
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:200]
-            raise VmailError(f"{method} {path} -> HTTP {exc.code}: {detail}") from exc
-        except Exception as exc:
+        raw = b""
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                raw = self._opener().open(request, timeout=self.timeout).read()
+                last_err = None
+                break
+            except urllib.error.HTTPError as exc:
+                last_err = exc
+                if exc.code < 500:
+                    break
+            except Exception as exc:  # noqa: BLE001 - SSL 抖动重试
+                last_err = exc
+            time.sleep(1.2 * (attempt + 1))
+        if last_err is not None:
+            exc = last_err
+            if isinstance(exc, urllib.error.HTTPError):
+                detail = exc.read().decode("utf-8", "replace")[:200]
+                raise VmailError(f"{method} {path} -> HTTP {exc.code}: {detail}") from exc
             raise VmailError(f"{method} {path} 失败: {type(exc).__name__}: {exc}") from exc
         try:
             data = json.loads(raw)
