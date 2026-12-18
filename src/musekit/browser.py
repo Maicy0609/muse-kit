@@ -67,6 +67,12 @@ class Session:
     meta: dict[str, Any]
 
     def close(self) -> None:
+        # 比特浏览器的窗口要通过它的本地 API 关（否则窗口还占额度）
+        pid = self.meta.get("bitbrowser_id")
+        if pid:
+            from . import bitbrowser
+
+            bitbrowser.close_profile(str(pid))
         # 优雅关闭，cookie / localStorage 才会落盘
         with contextlib.suppress(Exception):
             self.ctx.close()
@@ -237,6 +243,25 @@ def open_session(
     给了 data_dir 就直接用那个目录（复用旧版留下的登录态），不做指纹注入。
     """
     headless = settings.headless if headless is None else headless
+
+    # 比特浏览器（BitBrowser）后端：记到 profile 名，调本地 API 拿 CDP ws
+    if settings.browser_backend == "bitbrowser" and data_dir is None:
+        from . import bitbrowser
+
+        pid = bitbrowser.ensure_profile(name, region or "hk")
+        info = bitbrowser.open_profile(pid, region=region)
+        browser = pw.chromium.connect_over_cdp(info.ws)
+        ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.set_default_timeout(45_000)
+        meta: dict[str, Any] = {
+            "profile": name,
+            "bitbrowser_id": pid,
+            "region": region,
+            "proxy": "noproxy（网页代理走 shifter）" if region else "noproxy",
+        }
+        return Session(ctx=ctx, page=page, profile=name, fingerprinted=True, meta=meta)
+
     profile = None if data_dir is not None else ensure_fp_profile(settings.fp_src, name, region)
     if profile is not None:
         ctx, meta = _launch_fp(pw, profile, settings, headless)

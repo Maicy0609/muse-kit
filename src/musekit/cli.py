@@ -165,9 +165,15 @@ def _run_one(
     return outcome
 
 
+def _apply_browser_choice(args: argparse.Namespace, settings: Settings) -> None:
+    if getattr(args, "browser", "") == "bitbrowser":
+        settings.browser_backend = "bitbrowser"
+
+
 def cmd_register(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     settings.ensure_mail()
+    _apply_browser_choice(args, settings)
     mode = args.mode
     if args.login and mode == "full":
         mode = "activate"
@@ -225,7 +231,7 @@ def cmd_register(args: argparse.Namespace) -> int:
                 )
                 state = _describe(outcome, log, email, outcome.profile, mailbox_meta)
 
-                if mode == "full" and state != "usable" and state != "risk":
+                if mode == "full" and state not in ("usable", "risk"):
                     log(f"[full] 注册阶段={state}，切到地区 {act_region or '直连'} 激活")
                     outcome = _run_one(
                         pw,
@@ -331,6 +337,7 @@ def cmd_open(args: argparse.Namespace) -> int:
     """
     settings = Settings.from_env()
     log = RunLog("open")
+    _apply_browser_choice(args, settings)
     record = store.find_record(args.email) or {}
     profile = (
         args.profile or str(record.get("profile") or "") or f"login-{args.email.split('@')[0]}"
@@ -525,6 +532,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["shifter", "ipinfo"],
         help="网页代理站点：shifter（默认）或 ipinfo（ip-info.com）",
     )
+    reg.add_argument(
+        "--browser",
+        default="",
+        choices=["", "fp", "bitbrowser"],
+        help="浏览器后端：fp（默认，tiny-py-fpbroser 指纹目录）或 bitbrowser（比特浏览器）",
+    )
     reg.set_defaults(func=cmd_register)
 
     ver = sub.add_parser("verify", help="复核已有账号现在是否可用（不注册）")
@@ -561,6 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="经网页代理打开，值为出口国家（默认 us）",
     )
     op.add_argument("--proxy-site", default="shifter", choices=["shifter", "ipinfo"])
+    op.add_argument("--browser", default="", choices=["", "fp", "bitbrowser"])
     op.add_argument("--hold", type=int, default=0, help="保持多少秒（0=一直开着）")
     op.add_argument("--headless", action="store_true")
     op.add_argument("--keep", action="store_true")

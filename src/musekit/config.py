@@ -60,6 +60,7 @@ class Settings:
     vmail_domain: str = ""
     vmail_local_part: str = ""
     headless: bool = False
+    browser_backend: str = "fp"  # fp（tiny-py-fpbroser 指纹目录）| bitbrowser（比特浏览器）
     imap_host: str = "imap.gmail.com"
     imap_port: int = 993
     extra: dict[str, str] = field(default_factory=dict)
@@ -97,6 +98,7 @@ class Settings:
             vmail_domain=os.environ.get("VMAIL_DOMAIN", "").strip(),
             vmail_local_part=os.environ.get("VMAIL_LOCAL_PART", "").strip(),
             headless=_flag("MUSEKIT_HEADLESS"),
+            browser_backend=(os.environ.get("BROWSER_BACKEND", "fp").strip().lower() or "fp"),
         )
 
     def ensure_mail(self) -> None:
