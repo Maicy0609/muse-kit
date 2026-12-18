@@ -20,6 +20,7 @@ from musekit import pageops, store
 from musekit import vmail as vmail_mod
 from musekit.cli import BUCKET_BY_STATE, build_parser
 from musekit.config import Settings, load_env_file
+from musekit.flow import MuseFlow
 from musekit.mailbox import build_mailbox
 from musekit.mailer import extract_code
 from musekit.netip import detect_proxy, free_port
@@ -259,6 +260,40 @@ def test_cli_parser_wires_subcommands() -> None:
         parser.parse_args([])  # 子命令必填
 
 
+def test_flow_stage_progress_logging() -> None:
+    lines: list[str] = []
+    flow = MuseFlow(Settings(), email="a@x.com", log=lines.append)
+    flow._stage("准备收信邮箱")
+    flow._stage("打开页面 / 过验证")
+    assert lines[0].startswith("[stage 1] 准备收信邮箱（累计 ")
+    assert lines[1].startswith("[stage 2] 打开页面 / 过验证（累计 ")
+
+
 def test_cli_buckets_only_count_success_states() -> None:
-    assert BUCKET_BY_STATE == {"usable": "accounts", "waitlist": "waitlist"}
+    assert BUCKET_BY_STATE == {
+        "usable": "accounts",
+        "waitlist": "waitlist",
+        "created": "registered",
+    }
     assert "risk" not in BUCKET_BY_STATE
+
+
+def test_cli_register_three_modes() -> None:
+    parser = build_parser()
+    default = parser.parse_args(["register"])
+    assert default.mode == "full"
+    assert default.activate_shifter == "jp"
+
+    only_reg = parser.parse_args(["register", "--mode", "register", "--shifter", "hk"])
+    assert only_reg.mode == "register"
+    assert only_reg.shifter == "hk"
+
+    act = parser.parse_args(["register", "--mode", "activate", "--email", "a@x.com"])
+    assert act.mode == "activate"
+    assert act.email == "a@x.com"
+
+    direct_act = parser.parse_args(["register", "--email", "a@x.com", "--activate-shifter", ""])
+    assert direct_act.activate_shifter == ""
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["register", "--mode", "nope"])

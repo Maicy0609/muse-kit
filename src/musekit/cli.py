@@ -3,11 +3,17 @@
 License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
 
 子命令：
-    musekit register            注册新账号（默认直连，美国）
-    musekit login   --email X   用已有邮箱 OTP 登录（不建账号）
+    musekit register            注册 / 激活账号（--mode 三种模式）
     musekit verify  --email X   只复核某个账号现在能不能用（不注册、不发新码）
+    musekit forget  --email X   删除账号记录与浏览器 profile
+    musekit open    --email X   打开带登录态的浏览器窗口
     musekit mail                看收件箱 / 等某地址的验证码
     musekit doctor              环境自检（代理、出口 IP、邮箱、指纹模块）
+
+register 的三种模式：
+    --mode register   只注册：填邮箱→收码→资料页提交完就停，不追求进聊天页
+    --mode activate   只激活：已有邮箱 OTP 登录→同意→进聊天页（需 --email）
+    --mode full       注册并激活：注册成功后再切地区登录验证（默认）
 
 风控保护：
     * 连续 --stop-after 轮不是 usable 就自动停（默认 2）；
@@ -35,7 +41,12 @@ from .mailbox import build_mailbox
 from .mailer import Inbox, extract_code
 from .netip import detect_proxy, public_ip
 
-BUCKET_BY_STATE = {"usable": "accounts", "waitlist": "waitlist"}
+# 结果状态 → 落盘文件
+BUCKET_BY_STATE = {
+    "usable": "accounts",
+    "waitlist": "waitlist",
+    "created": "registered",
+}
 
 
 class RunLog:
@@ -92,84 +103,155 @@ def _describe(
     return outcome.state
 
 
-# ---- register / login -----------------------------------------------------
+# ---- register / activate / full -------------------------------------------
+def _prepare_mailbox(
+    settings: Settings, email: str, log: RunLog
+) -> tuple[Any, dict[str, Any], str]:
+    """准备收信邮箱，返回 (mailbox, meta, 实际地址)。email 为空则新建一个。"""
+    if settings.mail_provider == "vmail":
+        record = store.find_record(email) if email else None
+        mailbox, meta = build_mailbox(
+            settings,
+            address=email,
+            mailbox_id=str((record or {}).get("mailbox_id", "")),
+            log=log,
+        )
+        return mailbox, meta, mailbox.address
+    address = email or settings.random_address()
+    mailbox, meta = build_mailbox(settings, address=address, log=log)
+    return mailbox, meta, address
+
+
+def _run_one(
+    pw: Any,
+    settings: Settings,
+    args: argparse.Namespace,
+    log: RunLog,
+    *,
+    mode: str,
+    email: str,
+    profile: str,
+    region: str,
+    mailbox: Any,
+    mailbox_meta: dict[str, Any],
+) -> Outcome:
+    """开一个浏览器会话，跑一次流程（register / activate / full）。"""
+    session = open_session(pw, profile, settings, headless=args.headless, region=region)
+    flow = MuseFlow(
+        settings,
+        email=email,
+        login=(mode == "activate"),
+        log=log,
+        code_timeout=args.code_timeout,
+        via=region,
+        mailbox=mailbox,
+        mailbox_meta=mailbox_meta,
+        proxy_site=args.proxy_site,
+    )
+    log(
+        f"[session] profile={session.profile} 指纹={session.fingerprinted} "
+        f"region={region or '直连'}"
+    )
+    try:
+        outcome = flow.run(session.page, mode=mode)
+    finally:
+        if not args.keep:
+            session.close()
+    outcome.profile = session.profile
+    return outcome
+
+
 def cmd_register(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     settings.ensure_mail()
-    log = RunLog("login" if args.login else "register")
+    mode = args.mode
+    if args.login and mode == "full":
+        mode = "activate"
+    log = RunLog(mode)
     net = public_ip(detect_proxy(settings.local_proxy))
     log(f"[net] 本机出口: {net.get('ip')} {net.get('city')} {net.get('country')}")
-    if args.shifter:
-        log(f"[net] 注册将经网页代理，出口地区: {args.shifter}")
+    reg_region = args.shifter
+    act_region = args.activate_shifter if args.activate_shifter is not None else "jp"
+    log(
+        f"[mode] {mode} | 注册地区={reg_region or '直连'} | "
+        f"激活地区={act_region or '直连'} | 代理站点={args.proxy_site}"
+    )
 
     bad_streak = 0
     results: list[str] = []
+    email_arg = args.email or args.login
     try:
         with sync_playwright() as pw:
             for round_index in range(1, args.rounds + 1):
                 if _stop_file().exists():
                     log("[stop] 发现 data/STOP，立刻退出")
                     break
-                email = args.login or ""
-                mailbox = None
-                mailbox_meta: dict[str, Any] = {}
-                if settings.mail_provider == "vmail":
-                    record = store.find_record(args.login) if args.login else None
-                    try:
-                        mailbox, mailbox_meta = build_mailbox(
-                            settings,
-                            address=args.login,
-                            mailbox_id=str((record or {}).get("mailbox_id", "")),
-                            log=log,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        log(f"[mail] Vmail 邮箱准备失败：{exc}")
-                        store.log_failure("mail", "vmail", email=args.login, detail=str(exc))
-                        break
-                    email = mailbox.address
-                elif not args.login:
-                    email = settings.random_address()
-                if args.profile:
-                    profile = args.profile
-                elif args.login:
-                    profile = f"login-{email.split('@')[0]}"
-                else:
-                    profile = _new_profile_name()
-                log(f"===== 第 {round_index}/{args.rounds} 轮 | {email} | profile={profile} =====")
-                session = open_session(
-                    pw, profile, settings, headless=args.headless, region=args.shifter
+                if mode == "activate" and not email_arg:
+                    log("[error] activate 模式必须给 --email")
+                    break
+                try:
+                    mailbox, mailbox_meta, email = _prepare_mailbox(settings, email_arg, log)
+                except Exception as exc:  # noqa: BLE001
+                    log(f"[mail] 邮箱准备失败：{exc}")
+                    store.log_failure("mail", "prepare", email=email_arg, detail=str(exc))
+                    break
+                record = store.find_record(email) or {}
+                profile = (
+                    args.profile
+                    or str(record.get("profile") or "")
+                    or (
+                        f"login-{email.split('@')[0]}"
+                        if mode == "activate"
+                        else _new_profile_name()
+                    )
                 )
-                flow = MuseFlow(
+                log(f"===== 第 {round_index}/{args.rounds} 轮 | 模式={mode} | {email} =====")
+
+                outcome = _run_one(
+                    pw,
                     settings,
+                    args,
+                    log,
+                    mode=mode,
                     email=email,
-                    login=bool(args.login),
-                    log=log,
-                    code_timeout=args.code_timeout,
-                    via=args.shifter,
+                    profile=profile,
+                    region=act_region if mode == "activate" else reg_region,
                     mailbox=mailbox,
                     mailbox_meta=mailbox_meta,
-                    proxy_site=args.proxy_site,
                 )
-                try:
-                    outcome = flow.run(session.page)
-                finally:
-                    if not args.keep:
-                        session.close()
-                state = _describe(outcome, log, email, session.profile, mailbox_meta)
+                state = _describe(outcome, log, email, outcome.profile, mailbox_meta)
+
+                if mode == "full" and state in ("created", "waitlist"):
+                    log(f"[full] 注册阶段={state}，切到地区 {act_region or '直连'} 激活")
+                    outcome = _run_one(
+                        pw,
+                        settings,
+                        args,
+                        log,
+                        mode="activate",
+                        email=email,
+                        profile=outcome.profile or profile,
+                        region=act_region,
+                        mailbox=mailbox,
+                        mailbox_meta=mailbox_meta,
+                    )
+                    state = _describe(outcome, log, email, outcome.profile, mailbox_meta)
+
                 results.append(state)
                 log(f"[round {round_index}] {state} | {outcome.detail[:80]}")
-                if state != "usable":
-                    bad_streak += 1
-                    if bad_streak >= args.stop_after:
-                        log(f"[stop] 连续 {bad_streak} 轮未成功，熔断退出（先别硬刚风控）")
-                        break
-                else:
-                    bad_streak = 0
+
+                good = state in ("created", "usable") if mode == "register" else state == "usable"
+                bad_streak = 0 if good else bad_streak + 1
+                if bad_streak >= args.stop_after:
+                    log(f"[stop] 连续 {bad_streak} 轮未成功，熔断退出（先别硬刚风控）")
+                    break
                 if round_index < args.rounds:
                     log(f"[wait] {args.delay}s 后再来一轮")
                     time.sleep(args.delay)
     finally:
         log.close()
+    if mode == "register":
+        return 0 if any(s in ("created", "usable") for s in results) else 1
     return 0 if "usable" in results else 1
 
 
@@ -181,10 +263,19 @@ def cmd_verify(args: argparse.Namespace) -> int:
     profile = args.profile or record.get("profile") or f"login-{args.email.split('@')[0]}"
     try:
         with sync_playwright() as pw:
-            session = open_session(pw, str(profile), settings, headless=args.headless)
+            session = open_session(
+                pw,
+                str(profile),
+                settings,
+                headless=args.headless,
+                region=getattr(args, "shifter", "") or "",
+            )
             try:
                 outcome = verify_existing(
-                    session.page, log=log, via=getattr(args, "shifter", "") or ""
+                    session.page,
+                    log=log,
+                    via=getattr(args, "shifter", "") or "",
+                    site=getattr(args, "proxy_site", "shifter"),
                 )
             finally:
                 if not args.keep:
@@ -356,7 +447,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             f"{info.get('org', '')}"
         )
         log(
-            f"[cfg] 收信邮箱: {settings.gmail_user or '(未配置)'} | "
+            f"[cfg] 收信后端: {settings.mail_provider} | "
+            f"收信邮箱: {settings.gmail_user or '(未配置)'} | "
             f"IMAP: {settings.imap_host}:{settings.imap_port} | "
             f"转发域名: {settings.mail_domain or '(未配置)'}"
         )
@@ -393,9 +485,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="musekit", description="Muse 账号工作流助手")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    reg = sub.add_parser("register", help="注册新账号")
+    reg = sub.add_parser("register", help="注册/激活账号（--mode 三种模式）")
     reg.add_argument("--rounds", type=int, default=1, help="轮次（默认 1）")
-    reg.add_argument("--login", default="", help="改为用已有邮箱登录，不建账号")
+    reg.add_argument(
+        "--mode",
+        default="full",
+        choices=["register", "activate", "full"],
+        help="register=只注册；activate=只激活已有号；full=注册并激活（默认）",
+    )
+    reg.add_argument("--email", default="", help="activate 模式必填：要激活的邮箱")
+    reg.add_argument(
+        "--activate-shifter",
+        nargs="?",
+        const="jp",
+        default="jp",
+        help="full/activate 时激活用的网页代理地区（默认 jp；传空串 = 直连）",
+    )
+    reg.add_argument("--login", default="", help="兼容旧参数：等同于 --mode activate --email X")
     reg.add_argument("--profile", default="", help="指定 profile 名（默认自动生成）")
     reg.add_argument("--keep", action="store_true", help="跑完不关浏览器")
     reg.add_argument("--headless", action="store_true")
@@ -407,7 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         const="us",
         default="",
-        help="经网页代理注册，值为出口国家（默认 us）",
+        help="经网页代理（注册/激活用），值为出口国家（默认 us）",
     )
     reg.add_argument(
         "--proxy-site",
@@ -429,6 +535,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="经网页代理复核，值为出口国家（默认 us）",
     )
+    ver.add_argument("--proxy-site", default="shifter", choices=["shifter", "ipinfo"])
     ver.set_defaults(func=cmd_verify)
 
     fg = sub.add_parser("forget", help="删除某个账号的记录与浏览器 profile")
@@ -449,6 +556,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="经网页代理打开，值为出口国家（默认 us）",
     )
+    op.add_argument("--proxy-site", default="shifter", choices=["shifter", "ipinfo"])
     op.add_argument("--hold", type=int, default=0, help="保持多少秒（0=一直开着）")
     op.add_argument("--headless", action="store_true")
     op.add_argument("--keep", action="store_true")

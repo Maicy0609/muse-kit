@@ -114,7 +114,9 @@ def load_records(bucket: str) -> list[Record]:
     return _read_list(DATA_DIR / f"{bucket}.json")
 
 
-def find_record(email: str, buckets: tuple[str, ...] = ("accounts", "waitlist")) -> Record | None:
+def find_record(
+    email: str, buckets: tuple[str, ...] = ("accounts", "waitlist", "registered")
+) -> Record | None:
     for bucket in buckets:
         for row in load_records(bucket):
             if str(row.get("email", "")).lower() == email.lower():
@@ -123,7 +125,7 @@ def find_record(email: str, buckets: tuple[str, ...] = ("accounts", "waitlist"))
 
 
 def forget_email(
-    email: str, buckets: tuple[str, ...] = ("accounts", "waitlist", "verify")
+    email: str, buckets: tuple[str, ...] = ("accounts", "waitlist", "registered", "verify")
 ) -> dict[str, int]:
     """从各个 bucket 里删除某个邮箱，返回 {bucket: 删除条数}。"""
     removed: dict[str, int] = {}

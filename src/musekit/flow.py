@@ -390,8 +390,7 @@ READ_BIRTHDAY_JS = r"""() => ['Month','Day','Year'].map(label => {
     const el = document.querySelector(`[aria-label="${label}"]`);
     if (!el) return null;
     if (el.tagName === 'INPUT' && el.value) return el.value;
-    const lines = (el.innerText || '').split('
-')
+    const lines = (el.innerText || '').split(String.fromCharCode(10))
         .map(t => t.trim())
         .filter(t => t && !/^(Month|Day|Year|月|日|年)$/i.test(t));
     return lines.length ? lines[lines.length - 1] : '';
@@ -443,11 +442,19 @@ class MuseFlow:
         self._proxy_retries = 1
         self._used_names: set[tuple[str, str]] = set()
         self._steps: list[str] = []
+        self._t0 = time.monotonic()
+        self._stage_no = 0
 
     # ---- 小工具 -----------------------------------------------------------
     def _say(self, message: str) -> None:
         self._steps.append(message)
         self.log(message)
+
+    def _stage(self, title: str) -> None:
+        """打印当前阶段与累计耗时，便于对照日志定位卡点。"""
+        self._stage_no += 1
+        elapsed = time.monotonic() - self._t0
+        self._say(f"[stage {self._stage_no}] {title}（累计 {elapsed:.1f}s）")
 
     def _scope(self, page: Page) -> Scope:
         return ops.current_scope(page)
@@ -1078,8 +1085,18 @@ class MuseFlow:
         )
 
     # ---- 主流程 -----------------------------------------------------------
-    def run(self, page: Page, *, navigate: bool = True) -> Outcome:
-        started = time.monotonic()
+    def run(self, page: Page, *, navigate: bool = True, mode: str = "full") -> Outcome:
+        """跑一次流程。
+
+        mode=register  只注册：走到资料页提交完（或提示账号已建好）就停，
+                       不追求进入聊天页；结果状态 created / waitlist / usable。
+        mode=activate  只激活：用已有邮箱 OTP 登录，走完同意页并进聊天页。
+        mode=full      注册 + 激活：注册成功后接着登录验证到聊天页。
+        """
+        self._t0 = time.monotonic()
+        self._stage_no = 0
+        started = self._t0
+        self._stage(f"准备收信邮箱（{self.email or '待分配'}）")
         mailbox = self._mailbox()
         try:
             mailbox.connect()
@@ -1089,22 +1106,26 @@ class MuseFlow:
             return self._outcome("failed", str(exc))
 
         try:
+            self._stage("打开页面 / 过验证 / 等登录表单")
             if navigate and not self.open_target(page):
                 shot = ops.screenshot(page, "no_form")
                 log_failure("open", "no_login_form", email=self.email)
                 return self._outcome("failed", "登录表单没出来", str(shot) if shot else "")
 
+            self._stage("填邮箱并提交")
             ok, watermark = self.submit_email(page, mailbox)
             if not ok:
                 shot = ops.screenshot(page, "no_code_page")
                 log_failure("email", "code_page", email=self.email)
                 return self._outcome("failed", "没进验证码页", str(shot) if shot else "")
 
+            self._stage("等待邮件并填验证码")
             if not self.submit_code(page, mailbox, watermark):
                 shot = ops.screenshot(page, "no_code")
                 log_failure("code", "code_missing", email=self.email)
                 return self._outcome("timeout", "没收到/填不进验证码", str(shot) if shot else "")
 
+            self._stage("资料页（姓名 / 生日 / 确认）")
             stage = self.handle_profile(page)
             if stage == "failed":
                 shot = ops.screenshot(page, "profile_fail")
@@ -1116,7 +1137,24 @@ class MuseFlow:
                     "risk", "服务端拒绝新建账号（风控）", str(shot) if shot else ""
                 )
 
+            if mode == "register":
+                state = {
+                    "created": "created",
+                    "usable": "usable",
+                    "waitlist": "waitlist",
+                    "risk": "risk",
+                    "failed": "failed",
+                }.get(stage, "unknown")
+                shot = ops.screenshot(page, f"reg_{state}")
+                outcome = self._outcome(
+                    state, f"注册阶段结束（{stage}）", str(shot) if shot else ""
+                )
+                self._say(f"[result] {outcome.state}（{time.monotonic() - started:.0f}s）")
+                return outcome
+
+            self._stage("同意条款 / 进入 App")
             self.accept_consent(page)
+            self._stage("验证聊天页可用性")
             try:
                 outcome = self.verify_app(page)
             except Exception as exc:  # noqa: BLE001 - 页面崩溃不该抛栈
