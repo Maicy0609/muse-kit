@@ -97,11 +97,12 @@ class VmailClient:
                 last_err = exc
             time.sleep(1.2 * (attempt + 1))
         if last_err is not None:
-            exc = last_err
-            if isinstance(exc, urllib.error.HTTPError):
-                detail = exc.read().decode("utf-8", "replace")[:200]
-                raise VmailError(f"{method} {path} -> HTTP {exc.code}: {detail}") from exc
-            raise VmailError(f"{method} {path} 失败: {type(exc).__name__}: {exc}") from exc
+            if isinstance(last_err, urllib.error.HTTPError):
+                detail = last_err.read().decode("utf-8", "replace")[:200]
+                raise VmailError(f"{method} {path} -> HTTP {last_err.code}: {detail}") from last_err
+            raise VmailError(
+                f"{method} {path} 失败: {type(last_err).__name__}: {last_err}"
+            ) from last_err
         try:
             data = json.loads(raw)
         except ValueError as exc:
