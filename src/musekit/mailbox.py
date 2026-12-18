@@ -109,9 +109,19 @@ def build_mailbox(
             raise VmailError("给了 mailbox_id 但没有地址，无法复用 Vmail 邮箱")
         box = VmailMailbox(id=mailbox_id, address=address)
         return VmailBox(client, box, log), {"mail_provider": "vmail", "mailbox_id": mailbox_id}
-    box = client.create(domain=settings.vmail_domain, local_part=settings.vmail_local_part)
+    box = client.create(domain=_pick_domain(settings), local_part=settings.vmail_local_part)
     return VmailBox(client, box, log), {
         "mail_provider": "vmail",
         "mailbox_id": box.id,
         "expires": box.expires_at,
     }
+
+
+def _pick_domain(settings: Settings) -> str:
+    """从 VMAIL_DOMAINS 里随机挑一个域名（避免长期只用同一个域名被风控）。"""
+    import random  # noqa: PLC0415
+
+    domains = [d for d in settings.vmail_domains if d] or (
+        [settings.vmail_domain] if settings.vmail_domain else []
+    )
+    return random.choice(domains) if domains else ""

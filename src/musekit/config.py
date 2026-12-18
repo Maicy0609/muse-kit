@@ -58,6 +58,7 @@ class Settings:
     vmail_api_key: str = ""
     vmail_base: str = "https://mail.rechicy.ccwu.cc"
     vmail_domain: str = ""
+    vmail_domains: tuple[str, ...] = ()  # 可选：多个域名轮换（VMAIL_DOMAINS，逗号分隔）
     vmail_local_part: str = ""
     headless: bool = False
     browser_backend: str = "fp"  # fp（tiny-py-fpbroser 指纹目录）| bitbrowser（比特浏览器）
@@ -96,6 +97,9 @@ class Settings:
             vmail_api_key=os.environ.get("VMAIL_API_KEY", "").strip(),
             vmail_base=(os.environ.get("VMAIL_BASE", "").strip() or "https://mail.rechicy.ccwu.cc"),
             vmail_domain=os.environ.get("VMAIL_DOMAIN", "").strip(),
+            vmail_domains=tuple(
+                d.strip() for d in os.environ.get("VMAIL_DOMAINS", "").split(",") if d.strip()
+            ),
             vmail_local_part=os.environ.get("VMAIL_LOCAL_PART", "").strip(),
             headless=_flag("MUSEKIT_HEADLESS"),
             browser_backend=(os.environ.get("BROWSER_BACKEND", "fp").strip().lower() or "fp"),
