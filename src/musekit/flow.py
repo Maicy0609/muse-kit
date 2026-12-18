@@ -801,15 +801,16 @@ class MuseFlow:
             if any(combo is None for combo in combos):
                 return False
             for index, value in enumerate(wanted):
-                for strategy in ("typeahead", "native", "point", "keyboard"):
+                for strategy in ("keyboard", "point", "native", "typeahead"):
                     combo = self._birthday_locators(self._scope(page))[index]
                     if combo is None:
                         break
                     self._select_option(page, combo, value, kinds[index], strategy)
-                    page.wait_for_timeout(250)
+                    page.wait_for_timeout(200)
                     shown = self._read_birthday(self._scope(page))
                     text = shown[index] if index < len(shown) else ""
                     if self._field_ok(kinds[index], text, value):
+                        self._say(f"[profile] {kinds[index]} 已选 -> {text}（{strategy}）")
                         break
             ok, actual = self._birthday_values(page)
             if ok:
@@ -963,12 +964,46 @@ class MuseFlow:
     def _select_by_keyboard(self, page: Page, index: int) -> bool:
         """键盘在已展开的下拉里移动：Home + index 次下箭头 + Enter。"""
         try:
+            page.wait_for_timeout(150)
             page.keyboard.press("Home")
+            page.wait_for_timeout(80)
             for _ in range(max(0, index)):
                 page.keyboard.press("ArrowDown")
-                page.wait_for_timeout(40)
+                page.wait_for_timeout(25)
+            page.wait_for_timeout(120)
             page.keyboard.press("Enter")
             page.wait_for_timeout(250)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _index_for(kind: str, value: str) -> int:
+        """下拉列表里的下标（用于 Home + N×↓ + Enter 的键盘选择）。"""
+        if kind == "month" and value in MONTHS:
+            return MONTHS.index(value)
+        if kind == "day":
+            return max(0, int(value) - 1)
+        if kind == "year":
+            return max(0, time.localtime().tm_year - int(value))
+        return 0
+
+    def _open_dropdown(self, page: Page, combo: Locator) -> bool:
+        """打开下拉：先 Esc 关掉残留弹层，再点击（失败则 JS 点击）。"""
+        with contextlib.suppress(Exception):
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(120)
+        with contextlib.suppress(Exception):
+            combo.scroll_into_view_if_needed(timeout=1500)
+        try:
+            combo.click(timeout=3000)
+            page.wait_for_timeout(350)
+            return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            combo.evaluate("el => el.click()")
+            page.wait_for_timeout(350)
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -981,92 +1016,72 @@ class MuseFlow:
         kind: str = "generic",
         strategy: str = "point",
     ) -> bool:
-        """打开下拉并选择；strategy=point 用点击，keyboard 用键盘导航。"""
-        try:
-            combo.click()
-            page.wait_for_timeout(300)
-        except Exception:  # noqa: BLE001
+        """打开下拉并选择。keyboard=语言无关的下标导航；point=坐标点击。"""
+        if not self._open_dropdown(page, combo):
             return False
         candidates = self._option_candidates(kind, value)
-        if strategy == "typeahead":
+        ok = False
+        if strategy == "keyboard":
+            ok = self._select_by_keyboard(page, self._index_for(kind, value))
+        elif strategy == "point":
+            scope = self._scope(page)
+            with contextlib.suppress(Exception):
+                scope.evaluate(SCROLL_TOP_JS)
+            page.wait_for_timeout(150)
+            for _ in range(16):
+                try:
+                    hit = self._scope(page).evaluate(FIND_OPTION_JS, candidates)
+                except Exception:  # noqa: BLE001
+                    break
+                if isinstance(hit, dict) and "x" in hit:
+                    page.mouse.move(hit["x"], hit["y"], steps=4)
+                    page.wait_for_timeout(80)
+                    page.mouse.click(hit["x"], hit["y"])
+                    page.wait_for_timeout(250)
+                    ok = True
+                    break
+                if not (isinstance(hit, dict) and hit.get("scrolled")):
+                    break
+                page.wait_for_timeout(120)
+        elif strategy == "native":
+            try:
+                element = combo
+                if element.evaluate("el => el.tagName") != "SELECT":
+                    inner = combo.locator("select")
+                    element = inner.first if inner.count() else combo
+                if element.evaluate("el => el.tagName") == "SELECT":
+                    for label in candidates:
+                        try:
+                            element.select_option(label=label, timeout=1200)
+                            ok = True
+                            break
+                        except Exception:  # noqa: BLE001
+                            continue
+                    if not ok:
+                        try:
+                            element.select_option(index=self._index_for(kind, value), timeout=1200)
+                            ok = True
+                        except Exception:  # noqa: BLE001
+                            ok = False
+            except Exception:  # noqa: BLE001
+                ok = False
+        elif strategy in ("typeahead", "type"):
             try:
                 page.keyboard.press("Control+A")
                 page.keyboard.press("Backspace")
                 for char in value:
                     page.keyboard.type(char, delay=70)
-                    page.wait_for_timeout(120)
-                page.wait_for_timeout(400)
-                page.keyboard.press("Enter")
-                page.wait_for_timeout(300)
-                return True
-            except Exception:  # noqa: BLE001
-                return False
-        if strategy == "native":
-            try:
-                element = combo
-                if element.evaluate("el => el.tagName") != "SELECT":
-                    inner = combo.locator("select")
-                    if not inner.count():
-                        return False
-                    element = inner.first
-                for label in self._option_candidates(kind, value):
-                    try:
-                        element.select_option(label=label, timeout=1200)
-                        return True
-                    except Exception:  # noqa: BLE001
-                        continue
-                index = 0
-                if kind == "month" and value in MONTHS:
-                    index = MONTHS.index(value)
-                elif kind == "day":
-                    index = max(0, int(value) - 1)
-                elif kind == "year":
-                    index = max(0, 2026 - int(value))
-                element.select_option(index=index, timeout=1200)
-                return True
-            except Exception:  # noqa: BLE001
-                return False
-        if strategy == "type":
-            try:
-                page.keyboard.type(value, delay=60)
+                    page.wait_for_timeout(100)
                 page.wait_for_timeout(350)
                 page.keyboard.press("Enter")
                 page.wait_for_timeout(250)
-                return True
+                ok = True
             except Exception:  # noqa: BLE001
-                return False
-        if strategy == "keyboard":
-            if kind == "month" and value in MONTHS:
-                return self._select_by_keyboard(page, MONTHS.index(value))
-            if kind == "day":
-                return self._select_by_keyboard(page, max(0, int(value) - 1))
-            if kind == "year":
-                try:
-                    return self._select_by_keyboard(page, max(0, 2026 - int(value)))
-                except ValueError:
-                    return False
-            page.keyboard.press("Escape")
-            return False
-        scope = self._scope(page)
+                ok = False
         with contextlib.suppress(Exception):
-            scope.evaluate(SCROLL_TOP_JS)
-        page.wait_for_timeout(150)
-        for _ in range(16):
-            try:
-                hit = self._scope(page).evaluate(FIND_OPTION_JS, candidates)
-            except Exception:  # noqa: BLE001
-                break
-            if isinstance(hit, dict) and "x" in hit:
-                page.mouse.move(hit["x"], hit["y"], steps=4)
-                page.wait_for_timeout(80)
-                page.mouse.click(hit["x"], hit["y"])
-                page.wait_for_timeout(250)
-                return True
-            if not (isinstance(hit, dict) and hit.get("scrolled")):
-                break
+            page.keyboard.press("Escape")
             page.wait_for_timeout(120)
-        page.keyboard.press("Escape")
-        return False
+        return ok
 
     def _read_birthday(self, scope: Scope) -> list[str]:
         try:
