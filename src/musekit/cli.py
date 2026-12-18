@@ -116,6 +116,17 @@ def _prepare_mailbox(
             mailbox_id=str((record or {}).get("mailbox_id", "")),
             log=log,
         )
+        # 新建邮箱立即落盘：即使后面注册失败/风控，也能靠这个 id 单独 activate
+        if meta.get("mailbox_id"):
+            store.save_record(
+                "mailboxes",
+                {
+                    "email": mailbox.address,
+                    "mailbox_id": meta["mailbox_id"],
+                    "expires": meta.get("expires", ""),
+                    "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                },
+            )
         return mailbox, meta, mailbox.address
     address = email or settings.random_address()
     mailbox, meta = build_mailbox(settings, address=address, log=log)
