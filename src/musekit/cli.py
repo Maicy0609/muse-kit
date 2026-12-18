@@ -225,7 +225,7 @@ def cmd_register(args: argparse.Namespace) -> int:
                 )
                 state = _describe(outcome, log, email, outcome.profile, mailbox_meta)
 
-                if mode == "full" and state in ("created", "waitlist"):
+                if mode == "full" and state != "usable" and state != "risk":
                     log(f"[full] 注册阶段={state}，切到地区 {act_region or '直连'} 激活")
                     outcome = _run_one(
                         pw,

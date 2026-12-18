@@ -1212,10 +1212,14 @@ class MuseFlow:
                 return outcome
 
             self._stage("同意条款 / 进入 App")
-            self.accept_consent(page)
+            self.accept_consent(page, timeout=30 if mode == "full" else 90)
             self._stage("验证聊天页可用性")
             try:
-                outcome = self.verify_app(page)
+                outcome = self.verify_app(
+                    page,
+                    settle=10 if mode == "full" else 25,
+                    timeout=40 if mode == "full" else 150,
+                )
             except Exception as exc:  # noqa: BLE001 - 页面崩溃不该抛栈
                 self._say(f"[verify] 页面异常：{type(exc).__name__}: {exc}"[:160])
                 shot = ops.screenshot(page, "page_crashed")
