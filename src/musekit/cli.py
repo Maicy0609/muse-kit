@@ -153,7 +153,11 @@ def _run_one(
         f"region={region or '直连'}"
     )
     try:
-        outcome = flow.run(session.page, mode=mode)
+        try:
+            outcome = flow.run(session.page, mode=mode)
+        except Exception as exc:  # noqa: BLE001 - 浏览器被手动关闭/崩溃时不要抛栈
+            log(f"[session] 浏览器异常：{type(exc).__name__}: {exc}"[:160])
+            outcome = Outcome(state="failed", email=email, detail=str(exc)[:200])
     finally:
         if not args.keep:
             session.close()

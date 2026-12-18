@@ -41,15 +41,21 @@ CODE_INPUTS = (
 )
 FIRST_NAME = (
     'input[aria-label="First name"]',
-    'input[placeholder="First name"]',
+    'input[placeholder="First name" i]',
     'input[aria-label="名"]',
     'input[aria-label="名前"]',
+    # 繁体港版：姓氏(姓)在左、名字(名)在右
+    'input[placeholder="名字"]',
+    'input[aria-label="名字"]',
+    'input[placeholder="First name"]',
 )
 LAST_NAME = (
     'input[aria-label="Last name"]',
-    'input[placeholder="Last name"]',
+    'input[placeholder="Last name" i]',
     'input[aria-label="姓"]',
-    'input[aria-label="名字"]',
+    'input[placeholder="姓氏"]',
+    'input[aria-label="姓氏"]',
+    'input[placeholder="Last name"]',
 )
 BIRTH = (
     '[aria-label="Month"]',
@@ -59,6 +65,12 @@ BIRTH = (
     '[aria-label="日"]',
     '[aria-label="年"]',
 )
+# 按字段分开找（港版页面 DOM 顺序是 日/月/年，不能按下标硬排）
+BIRTH_FIELDS: dict[str, tuple[str, ...]] = {
+    "month": ('[aria-label="Month"]', '[aria-label="月"]', '[aria-label="月份"]'),
+    "day": ('[aria-label="Day"]', '[aria-label="日"]'),
+    "year": ('[aria-label="Year"]', '[aria-label="年"]'),
+}
 BIRTH_LABELS = {"month": ("Month", "月", "月份"), "day": ("Day", "日"), "year": ("Year", "年")}
 COMPOSER = ("textarea", '[contenteditable="true"]', 'input[placeholder*="Message" i]')
 

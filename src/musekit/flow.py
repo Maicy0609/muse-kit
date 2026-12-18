@@ -360,40 +360,55 @@ def proxy_url(target: str, country: str, site: str = "shifter") -> str:
 
 
 FIND_OPTION_JS = r"""(want) => {
-    const wants = Array.isArray(want) ? want : [want];
-    const norm = s => (s || '').replace(/\s+/g, '');
-    const opts = [...document.querySelectorAll('[role="option"],[role="menuitem"],li')];
-    const hit = opts.find(el => wants.some(w => norm(el.innerText || '') === norm(w)));
-    if (hit) {
-        hit.scrollIntoView({block: 'center'});
-        const r = hit.getBoundingClientRect();
+    const wants = new Set((Array.isArray(want) ? want : [want])
+        .map(s => String(s).replace(/\s+/g, '').trim()));
+    const norm = s => (s || '').replace(/\s+/g, '').trim();
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 6 && r.height > 6; };
+    // 1) 精确文本匹配（港版月份是“4月/六月”这种，且不一定是 role=option）
+    const SEL = 'li,[role="option"],[role="menuitem"],div,span,button';
+    const cands = [...document.querySelectorAll(SEL)];
+    const hits = cands
+        .filter(el => vis(el) && el.childElementCount <= 2 && wants.has(norm(el.textContent)))
+        .sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
+    if (hits.length) {
+        const r = hits[0].getBoundingClientRect();
         return {x: r.x + r.width / 2, y: r.y + r.height / 2};
     }
-    const lists = [...document.querySelectorAll('[role="listbox"],ul,div')];
-    const list = lists.find(el => el.scrollHeight > el.clientHeight + 30
-        && el.querySelector('[role="option"]'));
-    if (list) {
+    // 2) 滚动可见的列表容器（没有 role 属性的自定义下拉）
+    const lists = [...document.querySelectorAll('ul,[role="listbox"],div')]
+        .filter(el => vis(el) && el.scrollHeight > el.clientHeight + 20
+                      && el.clientHeight < 900);
+    for (const list of lists) {
         const before = list.scrollTop;
-        list.scrollTop = before + Math.max(120, list.clientHeight * 0.8);
-        return {scrolled: list.scrollTop !== before};
+        list.scrollTop = before + Math.max(100, list.clientHeight * 0.8);
+        if (list.scrollTop !== before) return {scrolled: true};
     }
     return null;
 }"""
 
 SCROLL_TOP_JS = r"""() => {
-    for (const el of document.querySelectorAll('[role="listbox"],ul,div')) {
-        if (el.scrollHeight > el.clientHeight + 30) el.scrollTop = 0;
+    for (const el of document.querySelectorAll('ul,[role="listbox"],div')) {
+        if (el.scrollHeight > el.clientHeight + 20 && el.clientHeight < 900) el.scrollTop = 0;
     }
 }"""
 
-READ_BIRTHDAY_JS = r"""() => ['Month','Day','Year'].map(label => {
-    const el = document.querySelector(`[aria-label="${label}"]`);
-    if (!el) return null;
+READ_BIRTHDAY_JS = r"""(selectors) => ['month', 'day', 'year'].map(key => {
+    const pick = (list) => {
+        for (const sel of (list || [])) {
+            const el = document.querySelector(sel);
+            if (el) return el;
+        }
+        return null;
+    };
+    const el = pick(selectors[key]);
+    if (!el) return '';
     if (el.tagName === 'INPUT' && el.value) return el.value;
     const lines = (el.innerText || '').split(String.fromCharCode(10))
         .map(t => t.trim())
-        .filter(t => t && !/^(Month|Day|Year|月|日|年)$/i.test(t));
-    return lines.length ? lines[lines.length - 1] : '';
+        .filter(t => t && !/^(Month|Day|Year|日|月|年)$/i.test(t));
+    if (!lines.length) return '';
+    // 无换行时（或第一行带标签）把开头的标签词去掉
+    return lines[0].replace(/^(Month|Day|Year|月份|月|日|年)\s*/i, '').trim();
 })"""
 
 
@@ -645,6 +660,11 @@ class MuseFlow:
         return text
 
     @staticmethod
+    def _birthday_locators(scope: Scope) -> list[Locator | None]:
+        """按字段找生日控件（月/日/年分别找，不靠 DOM 顺序）。"""
+        return [ops.first_visible(scope, ops.BIRTH_FIELDS[key]) for key in ("month", "day", "year")]
+
+    @staticmethod
     def _step_of(scope: Scope, text: str) -> str:
         """当前处于注册的哪一步，用来判断"点了之后有没有往前走"。"""
         if ops.has_any(scope, ops.COMPOSER):
@@ -652,8 +672,10 @@ class MuseFlow:
         # 姓名页可能同时带生日（"Finish creating your account"），优先按姓名走
         if ops.first_visible(scope, ops.FIRST_NAME) is not None:
             return "profile"
-        birthdays = scope.locator(", ".join(ops.BIRTH))
-        if birthdays.count() >= 3 and birthdays.first.is_visible():
+        if all(
+            ops.first_visible(scope, ops.BIRTH_FIELDS[key]) is not None
+            for key in ("month", "day", "year")
+        ):
             return "birthday"
         if ops.CONSENT_RE.search(text):
             return "consent"
@@ -709,7 +731,7 @@ class MuseFlow:
                 scope = self._scope(page)
                 if ops.first_visible(scope, ops.FIRST_NAME) is not None:
                     ok = self._fill_name(page)
-                if ok and scope.locator(", ".join(ops.BIRTH)).count() >= 3:
+                if ok and all(self._birthday_locators(self._scope(page))):
                     ok = self._fill_birthday(page)
                 if not ok:
                     self._say("[profile] 资料没能提交（姓名/生日）")
@@ -757,13 +779,15 @@ class MuseFlow:
         kinds = ("month", "day", "year")
         wanted = (month, day, year)
         for attempt in range(3):
-            scope = self._scope(page)
-            combos = scope.locator(", ".join(ops.BIRTH))
-            if combos.count() < 3:
+            combos = self._birthday_locators(self._scope(page))
+            if any(combo is None for combo in combos):
                 return False
             for index, value in enumerate(wanted):
                 for strategy in ("typeahead", "native", "point", "keyboard"):
-                    self._select_option(page, combos.nth(index), value, kinds[index], strategy)
+                    combo = self._birthday_locators(self._scope(page))[index]
+                    if combo is None:
+                        break
+                    self._select_option(page, combo, value, kinds[index], strategy)
                     page.wait_for_timeout(250)
                     shown = self._read_birthday(self._scope(page))
                     text = shown[index] if index < len(shown) else ""
@@ -1028,7 +1052,9 @@ class MuseFlow:
 
     def _read_birthday(self, scope: Scope) -> list[str]:
         try:
-            result: Any = scope.evaluate(READ_BIRTHDAY_JS)
+            result: Any = scope.evaluate(
+                READ_BIRTHDAY_JS, {k: list(v) for k, v in ops.BIRTH_FIELDS.items()}
+            )
         except Exception:  # noqa: BLE001
             return []
         if not isinstance(result, list):
