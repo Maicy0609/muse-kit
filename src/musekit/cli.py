@@ -143,6 +143,7 @@ def _run_one(
     email: str,
     profile: str,
     region: str,
+    via: str,
     mailbox: Any,
     mailbox_meta: dict[str, Any],
 ) -> Outcome:
@@ -154,14 +155,14 @@ def _run_one(
         login=(mode == "activate"),
         log=log,
         code_timeout=args.code_timeout,
-        via=region,
+        via=via,
         mailbox=mailbox,
         mailbox_meta=mailbox_meta,
         proxy_site=args.proxy_site,
     )
     log(
         f"[session] profile={session.profile} 指纹={session.fingerprinted} "
-        f"region={region or '直连'}"
+        f"region={region or '默认'} via={via or '直连'}"
     )
     try:
         try:
@@ -181,6 +182,13 @@ def _apply_browser_choice(args: argparse.Namespace, settings: Settings) -> None:
         settings.browser_backend = "bitbrowser"
 
 
+def _ip_region(settings: Settings) -> str:
+    """当前出口 IP 的国家代码（小写），拿不到就返回空串。"""
+    info = public_ip(detect_proxy(settings.local_proxy))
+    country = str(info.get("country") or "").strip().lower()
+    return country if len(country) == 2 else ""
+
+
 def cmd_register(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     settings.ensure_mail()
@@ -191,11 +199,14 @@ def cmd_register(args: argparse.Namespace) -> int:
     log = RunLog(mode)
     net = public_ip(detect_proxy(settings.local_proxy))
     log(f"[net] 本机出口: {net.get('ip')} {net.get('city')} {net.get('country')}")
-    reg_region = args.shifter
-    act_region = args.activate_shifter if args.activate_shifter is not None else "jp"
+    ip_region = _ip_region(settings)
+    reg_via = args.shifter or ""
+    act_via = args.activate_shifter or ""
+    reg_region = reg_via or ip_region
+    act_region = act_via or ip_region
     log(
-        f"[mode] {mode} | 注册地区={reg_region or '直连'} | "
-        f"激活地区={act_region or '直连'} | 代理站点={args.proxy_site}"
+        f"[mode] {mode} | 注册地区={reg_via or '直连(' + (ip_region or '?') + ')'} | "
+        f"激活地区={act_via or '直连'} | 代理站点={args.proxy_site}"
     )
 
     bad_streak = 0
@@ -237,13 +248,14 @@ def cmd_register(args: argparse.Namespace) -> int:
                     email=email,
                     profile=profile,
                     region=act_region if mode == "activate" else reg_region,
+                    via=act_via if mode == "activate" else reg_via,
                     mailbox=mailbox,
                     mailbox_meta=mailbox_meta,
                 )
                 state = _describe(outcome, log, email, outcome.profile, mailbox_meta)
 
                 if mode == "full" and state not in ("usable", "risk"):
-                    log(f"[full] 注册阶段={state}，切到地区 {act_region or '直连'} 激活")
+                    log(f"[full] 注册阶段={state}，切到地区 {act_via or '直连'} 激活")
                     outcome = _run_one(
                         pw,
                         settings,
@@ -253,6 +265,7 @@ def cmd_register(args: argparse.Namespace) -> int:
                         email=email,
                         profile=outcome.profile or profile,
                         region=act_region,
+                        via=act_via,
                         mailbox=mailbox,
                         mailbox_meta=mailbox_meta,
                     )
@@ -289,7 +302,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 str(profile),
                 settings,
                 headless=args.headless,
-                region=getattr(args, "shifter", "") or "",
+                region=getattr(args, "shifter", "") or _ip_region(settings),
             )
             try:
                 outcome = verify_existing(
@@ -367,7 +380,7 @@ def cmd_open(args: argparse.Namespace) -> int:
             settings,
             headless=args.headless,
             data_dir=data_dir,
-            region=getattr(args, "shifter", "") or "",
+            region=getattr(args, "shifter", "") or _ip_region(settings),
         )
         page = session.page
         try:
