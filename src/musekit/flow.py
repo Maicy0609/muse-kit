@@ -337,7 +337,11 @@ CAPTCHA_LABELS = (
     "Soy humano",
 )
 LOADING_RE = re.compile(r"正在加载您的网站|正在通过Shifter|Loading your site", re.I)
-PROXY_FAIL_RE = re.compile(r"网页代理加载失败|Failed to load|Proxy failed", re.I)
+PROXY_FAIL_RE = re.compile(
+    r"网页代理加载失败|Failed to load|Proxy failed|连接中断|連線中斷|"
+    r"could not be established|无法建立|無法建立",
+    re.I,
+)
 RETRY_RE = re.compile(r"^(重试|重试一次|Retry|Try again)$", re.I)
 SOFTRETRY_RE = re.compile(r"^(重新加载|重新载入|Reload|Refresh|重新尝试|再试一次)$", re.I)
 
@@ -572,8 +576,11 @@ class MuseFlow:
         except Exception:  # noqa: BLE001
             return False
 
-    def ensure_clean_exit(self, page: Page, max_tries: int = 4, max_score: int = 25) -> bool:
-        """先经 shifter 查出口风控值；不合格就换国家再换回来刷新节点，合格则同出口切 muse.ai。"""
+    def ensure_clean_exit(self, page: Page, max_tries: int = 3, max_score: int = 25) -> bool:
+        """先经 shifter 查出口风控值；不合格就换国家再换回来刷新节点，合格则同出口切 muse.ai。
+
+        查不到（网页代理抽风/加载失败）时直接返回 False——不阻塞注册，照旧打开 muse.ai。
+        """
         if not self.via or self.proxy_site != "shifter":
             return False
         via = self.via
@@ -586,28 +593,39 @@ class MuseFlow:
             )
             page.wait_for_timeout(4000)
             info: dict[str, Any] | None = None
-            deadline = time.monotonic() + 75
+            deadline = time.monotonic() + 45
             last_click = 0.0
+            reloads = 0
             while time.monotonic() < deadline:
                 info = self._read_exit_json(page)
                 if info is not None:
                     break
+                text = ops.text_of(self._scope(page))
+                if PROXY_FAIL_RE.search(text):
+                    reloads += 1
+                    if reloads > 2:
+                        break
+                    retry = ops.button_matching(self._scope(page), SOFTRETRY_RE)
+                    if retry is not None and ops.click_human(page, retry):
+                        self._say("[node] 连接中断，点「重新加载」")
+                    page.wait_for_timeout(4000)
+                    continue
                 now = time.monotonic()
                 if now - last_click > 6:
                     last_click = now
                     self._click_turnstile(page, self._scope(page))
                 page.wait_for_timeout(2000)
             if info is None:
-                self._say(f"[node] 第{attempt}次没读到出口信息")
-            else:
-                score = int(info.get("fraudScore") or 0)
-                residential = bool(info.get("isResidential", True))
-                self._say(
-                    f"[node] 第{attempt}次 出口 {info.get('ip')} 风控值 {score}% 住宅={residential}"
-                )
-                if score <= max_score and residential and self._shifter_set_url(page, MUSE_URL):
-                    self._say("[node] 合格：同一出口切到 muse.ai")
-                    return True
+                self._say(f"[node] 第{attempt}次没读到出口信息，跳过节点筛选")
+                return False
+            score = int(info.get("fraudScore") or 0)
+            residential = bool(info.get("isResidential", True))
+            self._say(
+                f"[node] 第{attempt}次 出口 {info.get('ip')} 风控值 {score}% 住宅={residential}"
+            )
+            if score <= max_score and residential and self._shifter_set_url(page, MUSE_URL):
+                self._say("[node] 合格：同一出口切到 muse.ai")
+                return True
             self._say("[node] 节点不合格，换国家刷新")
             page.goto(
                 proxy_url(IPCHECK_URL, other, self.proxy_site),
