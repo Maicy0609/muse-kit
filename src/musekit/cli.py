@@ -8,6 +8,7 @@ License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
     musekit forget  --email X   删除账号记录与浏览器 profile
     musekit open    --email X   打开带登录态的浏览器窗口
     musekit mail                看收件箱 / 等某地址的验证码
+    musekit clean               清理比特浏览器里不再需要的窗口
     musekit doctor              环境自检（代理、出口 IP、邮箱、指纹模块）
 
 register 的三种模式：
@@ -144,6 +145,7 @@ def _run_one(
     profile: str,
     region: str,
     via: str,
+    alt_via: str = "",
     mailbox: Any,
     mailbox_meta: dict[str, Any],
 ) -> Outcome:
@@ -156,6 +158,7 @@ def _run_one(
         log=log,
         code_timeout=args.code_timeout,
         via=via,
+        alt_via=alt_via,
         mailbox=mailbox,
         mailbox_meta=mailbox_meta,
         proxy_site=args.proxy_site,
@@ -164,6 +167,7 @@ def _run_one(
         f"[session] profile={session.profile} 指纹={session.fingerprinted} "
         f"region={region or '默认'} via={via or '直连'}"
     )
+    outcome = Outcome(state="failed", email=email, detail="未开始")
     try:
         try:
             outcome = flow.run(session.page, mode=mode)
@@ -173,6 +177,12 @@ def _run_one(
     finally:
         if not args.keep:
             session.close()
+            pid = str(session.meta.get("bitbrowser_id") or "")
+            if pid and outcome.state != "usable":
+                from . import bitbrowser  # noqa: PLC0415
+
+                bitbrowser.delete_profile(pid)
+                log(f"[session] 已清理比特浏览器窗口 profile={session.profile}")
     outcome.profile = session.profile
     return outcome
 
@@ -249,12 +259,13 @@ def cmd_register(args: argparse.Namespace) -> int:
                     profile=profile,
                     region=act_region if mode == "activate" else reg_region,
                     via=act_via if mode == "activate" else reg_via,
+                    alt_via=act_via,
                     mailbox=mailbox,
                     mailbox_meta=mailbox_meta,
                 )
                 state = _describe(outcome, log, email, outcome.profile, mailbox_meta)
 
-                if mode == "full" and state not in ("usable", "risk"):
+                if mode == "full" and state not in ("usable", "risk", "kyc"):
                     log(f"[full] 注册阶段={state}，切到地区 {act_via or '直连'} 激活")
                     outcome = _run_one(
                         pw,
@@ -266,6 +277,7 @@ def cmd_register(args: argparse.Namespace) -> int:
                         profile=outcome.profile or profile,
                         region=act_region,
                         via=act_via,
+                        alt_via=act_via,
                         mailbox=mailbox,
                         mailbox_meta=mailbox_meta,
                     )
@@ -347,6 +359,37 @@ def cmd_forget(args: argparse.Namespace) -> int:
                 log(f"[forget] 已删除 {path}")
         else:
             log(f"[forget] 保留 profile 文件: {profile}")
+        return 0
+    finally:
+        log.close()
+
+
+# ---- clean ----------------------------------------------------------------
+def cmd_clean(args: argparse.Namespace) -> int:
+    """清理比特浏览器里不再需要的窗口（释放额度）。"""
+    log = RunLog("clean")
+    try:
+        from . import bitbrowser  # noqa: PLC0415
+
+        active: set[str] = set()
+        for bucket in ("accounts", "registered", "waitlist"):
+            for row in store.load_records(bucket):
+                name = str(row.get("profile") or "")
+                if name:
+                    active.add(name)
+        rows = bitbrowser.list_profiles()
+        removed = 0
+        for row in rows:
+            name = str(row.get("name") or "")
+            if not name.startswith(("muse-", "login-", "probe-", "verify-")):
+                continue
+            if name in active and not args.all:
+                log(f"[clean] 保留（账号还在）{name}")
+                continue
+            bitbrowser.delete_profile(str(row.get("id") or ""))
+            log(f"[clean] 已删除 {name}")
+            removed += 1
+        log(f"[clean] 删除 {removed} 个，剩余 {len(bitbrowser.list_profiles())}")
         return 0
     finally:
         log.close()
@@ -609,6 +652,10 @@ def build_parser() -> argparse.ArgumentParser:
     mail.add_argument("--wait", default="", help="等这个地址的验证码")
     mail.add_argument("--timeout", type=int, default=120)
     mail.set_defaults(func=cmd_mail)
+
+    cl = sub.add_parser("clean", help="清理比特浏览器里不再需要的窗口")
+    cl.add_argument("--all", action="store_true", help="连账号记录引用的窗口也删")
+    cl.set_defaults(func=cmd_clean)
 
     doc = sub.add_parser("doctor", help="环境自检")
     doc.add_argument("--profile", default="doctor-probe")

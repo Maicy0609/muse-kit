@@ -53,7 +53,7 @@ copy .env.example .env
 ```
 
 `.env` 里至少填三项：`GMAIL_USER`、`GMAIL_APP_PASSWORD`（16 位应用专用密码）、`MAIL_DOMAIN`。
-可选：`LOCAL_HTTP_PROXY`（留空=自动探测 7890/7897/1080）、`FPBROWSER_SRC`（指纹模块源码目录）。
+可选：`LOCAL_HTTP_PROXY`（留空=自动探测：Windows 系统代理 → 环境变量 → 常见端口）、`FPBROWSER_SRC`（指纹模块源码目录）、`BROWSER_BACKEND=bitbrowser`（改用比特浏览器）。
 
 ---
 
@@ -66,6 +66,7 @@ python -m musekit register --rounds 1          # 注册 1 个号
 python -m musekit register --login you@d.com   # 用已有邮箱 OTP 登录（不建号）
 python -m musekit verify --email you@d.com     # 只复核某账号现在能不能用
 python -m musekit forget --email you@d.com     # 删除记录 + 浏览器 profile
+python -m musekit clean                        # 清理比特浏览器里不再需要的窗口
 python -m musekit register --shifter us        # 经网页代理注册，出口走美国
 python -m musekit open   --email you@d.com     # 开一个带登录态的窗口（不注册、不发码）
 ```
@@ -92,7 +93,15 @@ python -m musekit open --email you@d.com --hold 300
 Windows 双击 `run.bat` 是同样的菜单（GBK 编码，中文不会乱码）。
 
 常用参数：`--keep` 保留浏览器、`--headless`、`--delay 30` 拉长间隔、
-`--stop-after 1` 更保守的熔断、`--profile` 指定复用某个浏览器 profile。
+`--stop-after 1` 更保守的熔断、`--profile` 指定复用某个浏览器 profile、
+`--browser bitbrowser` 用比特浏览器（本地 API 54345）。
+
+`register` 过程里的两种情况：
+
+* `Something went wrong` 不是失败，账号可能已在服务端建了一半：脚本会点网页代理顶栏的
+  「后退」，再切到激活地区用同一邮箱重登（对应社区教程里的「后退重登」）；
+* `Confirm you're human` / 自拍上传属于 Meta 的真人检查点（KYC），新号基本过不了，
+  直接记为 `kyc` 并弃号；失败/风控的比特浏览器窗口会自动删除，不留占额度。
 
 ---
 

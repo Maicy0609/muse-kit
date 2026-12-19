@@ -13,6 +13,7 @@ License: CC BY-NC-SA 4.0 (non-commercial, share-alike); see LICENSE.
 from __future__ import annotations
 
 import contextlib
+import json
 import random
 import re
 import time
@@ -341,6 +342,7 @@ RETRY_RE = re.compile(r"^(重试|重试一次|Retry|Try again)$", re.I)
 SOFTRETRY_RE = re.compile(r"^(重新加载|重新载入|Reload|Refresh|重新尝试|再试一次)$", re.I)
 
 MUSE_URL = "https://muse.ai/"
+IPCHECK_URL = "https://my.ippure.com/v1/info"  # 经网页代理查出口风控值（JSON）
 ACCESS_URL = "https://muse.ai/access"
 # 网页代理入口：country 决定出口地区，例如 us / hk
 # 两个网页代理站点，拼接方式一致，只是入口路径不同
@@ -439,6 +441,7 @@ class MuseFlow:
         keep: bool = False,
         code_timeout: int = 180,
         via: str = "",
+        alt_via: str = "",
         mailbox: Mailbox | None = None,
         mailbox_meta: dict[str, Any] | None = None,
         proxy_site: str = "shifter",
@@ -450,6 +453,7 @@ class MuseFlow:
         self.keep = keep
         self.code_timeout = code_timeout
         self.via = via.strip().lower()  # 非空则走网页代理（shifter）的该国家出口
+        self.alt_via = alt_via.strip().lower()  # 风控后恢复用的地区（通常是激活地区 jp）
         self.mailbox = mailbox  # 不给则按配置现造（IMAP 走随机地址）
         self.mailbox_meta: dict[str, Any] = dict(mailbox_meta or {})
         self.proxy_site = (proxy_site or "shifter").strip().lower()
@@ -535,12 +539,96 @@ class MuseFlow:
                 continue
         return False
 
+    def _read_exit_json(self, page: Page) -> dict[str, Any] | None:
+        """从经网页代理打开的 ippure JSON 里读出口信息（风控值 / 是否住宅）。"""
+        for frame in page.frames:
+            try:
+                text = frame.inner_text("body")
+            except Exception:  # noqa: BLE001
+                continue
+            if "fraudScore" not in text:
+                continue
+            match = re.search(r"\{.*\}", text, re.S)
+            if not match:
+                continue
+            try:
+                data = json.loads(match.group(0))
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                return data
+        return None
+
+    def _shifter_set_url(self, page: Page, target_url: str) -> bool:
+        """在 shifter 同一会话里改网址（国家不动 → 出口 IP 不变）。"""
+        try:
+            box = page.locator('input[placeholder="输入网站地址"]').first
+            if not box.count():
+                return False
+            box.click()
+            box.fill(target_url)
+            box.press("Enter")
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def ensure_clean_exit(self, page: Page, max_tries: int = 4, max_score: int = 25) -> bool:
+        """先经 shifter 查出口风控值；不合格就换国家再换回来刷新节点，合格则同出口切 muse.ai。"""
+        if not self.via or self.proxy_site != "shifter":
+            return False
+        via = self.via
+        other = "us" if via != "us" else "jp"
+        for attempt in range(1, max_tries + 1):
+            page.goto(
+                proxy_url(IPCHECK_URL, via, self.proxy_site),
+                wait_until="domcontentloaded",
+                timeout=90_000,
+            )
+            page.wait_for_timeout(4000)
+            info: dict[str, Any] | None = None
+            deadline = time.monotonic() + 75
+            last_click = 0.0
+            while time.monotonic() < deadline:
+                info = self._read_exit_json(page)
+                if info is not None:
+                    break
+                now = time.monotonic()
+                if now - last_click > 6:
+                    last_click = now
+                    self._click_turnstile(page, self._scope(page))
+                page.wait_for_timeout(2000)
+            if info is None:
+                self._say(f"[node] 第{attempt}次没读到出口信息")
+            else:
+                score = int(info.get("fraudScore") or 0)
+                residential = bool(info.get("isResidential", True))
+                self._say(
+                    f"[node] 第{attempt}次 出口 {info.get('ip')} 风控值 {score}% 住宅={residential}"
+                )
+                if score <= max_score and residential and self._shifter_set_url(page, MUSE_URL):
+                    self._say("[node] 合格：同一出口切到 muse.ai")
+                    return True
+            self._say("[node] 节点不合格，换国家刷新")
+            page.goto(
+                proxy_url(IPCHECK_URL, other, self.proxy_site),
+                wait_until="domcontentloaded",
+                timeout=90_000,
+            )
+            page.wait_for_timeout(5000)
+        return False
+
     def open_target(self, page: Page) -> bool:
         self._say(
             f"[open] {self.target_url[:96]}" + (f"（网页代理出口 {self.via}）" if self.via else "")
         )
-        page.goto(self.target_url, wait_until="domcontentloaded", timeout=90_000)
-        page.wait_for_timeout(3000)
+        moved = False
+        try:
+            moved = self.ensure_clean_exit(page)
+        except Exception as exc:  # noqa: BLE001
+            self._say(f"[node] 出口检查异常：{type(exc).__name__}: {exc}"[:120])
+        if not moved:
+            page.goto(self.target_url, wait_until="domcontentloaded", timeout=90_000)
+            page.wait_for_timeout(3000)
 
         deadline = time.monotonic() + 150
         last_click = 0.0
@@ -722,6 +810,9 @@ class MuseFlow:
             if not text:
                 continue
             scope = self._scope(page)
+            if ops.KYC_RE.search(text):
+                self._say("[profile] 出现真人检查点（Confirm you're human/自拍）——弃号")
+                return "kyc"
             if ops.WAITLIST_RE.search(text):
                 return "waitlist"
             if ops.ALREADY_RE.search(text):
@@ -773,6 +864,50 @@ class MuseFlow:
                 self._say("[profile] 出现风控提示（拒绝新建账号）")
                 return "risk"
         return "timeout"
+
+    def _proxy_back(self, page: Page) -> bool:
+        """点网页代理（shifter）顶栏的「后退」按钮；不是浏览器后退、不要刷新。"""
+        for selector in ('button[aria-label="后退"]', 'button[aria-label="Back"]'):
+            try:
+                btn = page.locator(selector).first
+                if btn.count():
+                    btn.click(timeout=4000)
+                    self._say("[recover] 已点网页代理「后退」")
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
+    def recover_after_risk(self, page: Page, mailbox: Mailbox) -> str:
+        """教程恢复流程：Something went wrong 不是失败 —— 代理后退 → 切地区同邮箱重登。"""
+        self._say("[recover] 按教程：点网页代理后退（不点加入等候名单），再切地区重登")
+        if not self._proxy_back(page):
+            self._say("[recover] 找不到网页代理后退按钮")
+            return "risk"
+        page.wait_for_timeout(3500)
+        target_via = self.alt_via or self.via
+        if target_via and target_via != self.via:
+            self.via = target_via
+            self.target_url = proxy_url(MUSE_URL, self.via, self.proxy_site)
+            self._say(f"[recover] 切到地区 {self.via}，用同一邮箱重新登录")
+        if not self.open_target(page):
+            return "failed"
+        ok, watermark = self.submit_email(page, mailbox)
+        if not ok:
+            return "failed"
+        if not self.submit_code(page, mailbox, watermark):
+            return "timeout"
+        stage = self.handle_profile(page)
+        if stage == "risk":
+            self._say("[recover] 又报错了：再点一次代理后退，然后点 Continue")
+            if self._proxy_back(page):
+                page.wait_for_timeout(3000)
+                button = ops.button_matching(self._scope(page), ops.CONTINUE_RE)
+                if button is not None and ops.click_human(page, button):
+                    self._say("[recover] 已点 Continue")
+                    page.wait_for_timeout(3000)
+            stage = self.handle_profile(page)
+        return stage
 
     def _birthday_values(self, page: Page) -> tuple[bool, tuple[int, int, int]]:
         """回读当前显示的三项，并判断是否合法成年。"""
@@ -1122,6 +1257,8 @@ class MuseFlow:
         while time.monotonic() < deadline:
             scope = self._scope(page)
             text = ops.text_of(scope) or text
+            if ops.KYC_RE.search(text):
+                return self._outcome("kyc", text)
             if ops.WAITLIST_RE.search(text):
                 return self._outcome("waitlist", text)
             composer = ops.has_any(scope, ops.COMPOSER)
@@ -1186,9 +1323,28 @@ class MuseFlow:
 
             self._stage("资料页（姓名 / 生日 / 确认）")
             stage = self.handle_profile(page)
+            if stage == "risk" and self.via:
+                shot = ops.screenshot(page, "risk_new_account")
+                stage = self.recover_after_risk(page, mailbox)
+                if stage == "risk":
+                    shot2 = ops.screenshot(page, "risk_after_recover")
+                    log_failure("profile", "risk_control", email=self.email)
+                    return self._outcome(
+                        "risk",
+                        "服务端拒绝新建账号（风控，恢复后仍失败）",
+                        str(shot2 or shot) if (shot2 or shot) else "",
+                    )
             if stage == "failed":
                 shot = ops.screenshot(page, "profile_fail")
                 return self._outcome("failed", "资料页没填成", str(shot) if shot else "")
+            if stage == "kyc":
+                shot = ops.screenshot(page, "kyc_checkpoint")
+                log_failure("profile", "kyc", email=self.email)
+                return self._outcome(
+                    "kyc",
+                    "出现真人检查点（Confirm you're human / 自拍）",
+                    str(shot) if shot else "",
+                )
             if stage == "risk":
                 shot = ops.screenshot(page, "risk_new_account")
                 log_failure("profile", "risk_control", email=self.email)
@@ -1202,6 +1358,7 @@ class MuseFlow:
                     "usable": "usable",
                     "waitlist": "waitlist",
                     "risk": "risk",
+                    "kyc": "kyc",
                     "failed": "failed",
                 }.get(stage, "unknown")
                 shot = ops.screenshot(page, f"reg_{state}")
@@ -1252,6 +1409,8 @@ def verify_existing(
     while time.monotonic() < deadline:
         scope = ops.current_scope(page)
         text = ops.text_of(scope) or text
+        if ops.KYC_RE.search(text):
+            return Outcome(state="kyc", detail=text[:300], steps=["verify"])
         if ops.WAITLIST_RE.search(text):
             return Outcome(state="waitlist", detail=text[:300], steps=["verify"])
         if "log in or create an account" in text.lower():

@@ -24,6 +24,7 @@ from musekit.flow import MuseFlow
 from musekit.mailbox import build_mailbox
 from musekit.mailer import extract_code
 from musekit.netip import detect_proxy, free_port
+from musekit.pageops import KYC_RE
 
 
 def test_extract_code_variants() -> None:
@@ -297,3 +298,23 @@ def test_cli_register_three_modes() -> None:
 
     with pytest.raises(SystemExit):
         parser.parse_args(["register", "--mode", "nope"])
+
+
+def test_kyc_checkpoint_is_detected() -> None:
+    selfie = (
+        "Upload a verification selfie Upload a photo that clearly shows your face. "
+        "Make sure the photo is well-lit and isn't blurry."
+    )
+    captcha = "Confirm you're human Can't read this text? Hear this code or get a new code"
+    assert KYC_RE.search(selfie)
+    assert KYC_RE.search(captcha)
+    # 普通的报错提示不能被当成 KYC
+    assert not KYC_RE.search("Something went wrong. You can't create a new account right now.")
+    assert not KYC_RE.search("Join the waitlist")
+
+
+def test_cli_has_clean_command() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["clean"])
+    assert args.func.__name__ == "cmd_clean"
+    assert args.all is False

@@ -126,6 +126,18 @@ RISK_RE = re.compile(
     r"リクエストを完了できませんでした|エラーが発生しました|接続エラー|もう一度お試しください",
     re.I,
 )
+#  Meta 的真人检查点（“Confirm you're human” 文字验证码 / 上传自拍）：
+#  到这里就等于要实名了，新号没照片基本过不了，直接弃号，不要浪费时间。
+KYC_RE = re.compile(
+    r"confirm you'?re human|confirm you’re human|confirm your identity|"
+    r"upload a verification selfie|verification selfie|video selfie|"
+    r"upload a photo that clearly shows your face|"
+    r"confirm it'?s you|we need more info to make sure|"
+    r"can'?t read this text|hear this code|get a new code|"
+    r"确认你是真人|確認你是真人|确认您的身份|上载自拍|上傳自拍|验证自拍|驗證自拍|"
+    r"本人確認|セルフィー",
+    re.I,
+)
 
 Scope = Frame | Page
 
