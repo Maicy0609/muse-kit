@@ -699,10 +699,16 @@ class MuseFlow:
             return ops.code_page_ready(self._scope(page))
 
         for attempt in range(1, 4):
+            if code_page_ready():
+                self._say("[email] 已是验证码页")
+                return True, watermark
             scope = self._scope(page)
             field = ops.first_visible(scope, ops.EMAIL_INPUTS)
             if field is None:
-                page.wait_for_timeout(3000)
+                # 网页代理慢：验证码页可能刚出来，别当失败
+                if ops.wait_until(page, code_page_ready, timeout=8, label="验证码页"):
+                    return True, watermark
+                page.wait_for_timeout(2000)
                 continue
             if field.input_value() != self.email and not ops.type_verified(
                 page, field, self.email, log=self.log
@@ -715,7 +721,7 @@ class MuseFlow:
             with contextlib.suppress(Exception):  # frame 可能已失效
                 field.press("Enter")
             self._say(f"[email] 第{attempt}次提交：回车")
-            if ops.wait_until(page, code_page_ready, timeout=10, log=self.log, label="验证码页"):
+            if ops.wait_until(page, code_page_ready, timeout=15, log=self.log, label="验证码页"):
                 return True, watermark
 
             button = ops.button_matching(self._scope(page), ops.CONTINUE_RE)
@@ -884,16 +890,28 @@ class MuseFlow:
         return "timeout"
 
     def _proxy_back(self, page: Page) -> bool:
-        """点网页代理（shifter）顶栏的「后退」按钮；不是浏览器后退、不要刷新。"""
-        for selector in ('button[aria-label="后退"]', 'button[aria-label="Back"]'):
-            try:
-                btn = page.locator(selector).first
-                if btn.count():
-                    btn.click(timeout=4000)
-                    self._say("[recover] 已点网页代理「后退」")
-                    return True
-            except Exception:  # noqa: BLE001
-                continue
+        """点网页代理（shifter）顶栏的「后退」按钮；不是浏览器后退、不要刷新。
+
+        后退可能落在我们自己用来测节点纯净度的 ippure JSON 页上，这时继续往后点，
+        直到离开那张 JSON 页（最多 4 次）。
+        """
+        for _ in range(4):
+            clicked = False
+            for selector in ('button[aria-label="后退"]', 'button[aria-label="Back"]'):
+                try:
+                    btn = page.locator(selector).first
+                    if btn.count():
+                        btn.click(timeout=4000)
+                        clicked = True
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+            if not clicked:
+                return False
+            self._say("[recover] 已点网页代理「后退」")
+            page.wait_for_timeout(2500)
+            if "fraudScore" not in ops.text_of(self._scope(page)):
+                return True
         return False
 
     def recover_after_risk(self, page: Page, mailbox: Mailbox) -> str:
@@ -918,12 +936,21 @@ class MuseFlow:
         stage = self.handle_profile(page)
         if stage == "risk":
             self._say("[recover] 又报错了：再点一次代理后退，然后点 Continue")
+            clicked_continue = False
             if self._proxy_back(page):
                 page.wait_for_timeout(3000)
                 button = ops.button_matching(self._scope(page), ops.CONTINUE_RE)
                 if button is not None and ops.click_human(page, button):
                     self._say("[recover] 已点 Continue")
+                    clicked_continue = True
                     page.wait_for_timeout(3000)
+            if not clicked_continue:
+                self._say("[recover] 后退页面没有 Continue，重新打开 muse 用同一邮箱再登一次")
+                if self.open_target(page):
+                    ok2, watermark2 = self.submit_email(page, mailbox)
+                    if ok2 and self.submit_code(page, mailbox, watermark2):
+                        return self.handle_profile(page)
+                return "risk"
             stage = self.handle_profile(page)
         return stage
 
