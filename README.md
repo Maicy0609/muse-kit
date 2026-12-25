@@ -92,6 +92,9 @@ python -m musekit open --email you@d.com --hold 300
 
 Windows 双击 `run.bat` 是同样的菜单（GBK 编码，中文不会乱码）。
 
+另有一个交互式的账户管理器 `muse_manager.py`：列出本地账号，输入编号一键打开对应浏览器窗口
+（`o2` = OTP 登录后启动，`d2` 看详情，`a` 添加账号，`q` 退出）；也可以直接 `python muse_manager.py 2` 启动第 2 个。
+
 常用参数：`--keep` 保留浏览器、`--headless`、`--delay 30` 拉长间隔、
 `--stop-after 1` 更保守的熔断、`--profile` 指定复用某个浏览器 profile、
 `--browser bitbrowser` 用比特浏览器（本地 API 54345）。
