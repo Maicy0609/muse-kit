@@ -117,11 +117,19 @@ def load_records(bucket: str) -> list[Record]:
 def find_record(
     email: str, buckets: tuple[str, ...] = ("accounts", "waitlist", "registered", "mailboxes")
 ) -> Record | None:
+    """合并各桶里同一邮箱的记录（accounts 里没 mailbox_id 时从 mailboxes 补上）。"""
+    merged: Record | None = None
     for bucket in buckets:
         for row in load_records(bucket):
-            if str(row.get("email", "")).lower() == email.lower():
-                return {**row, "bucket": bucket}
-    return None
+            if str(row.get("email", "")).lower() != email.lower():
+                continue
+            if merged is None:
+                merged = {**row, "bucket": bucket}
+                continue
+            for key, value in row.items():
+                if not merged.get(key) and value:
+                    merged[key] = value
+    return merged
 
 
 def forget_email(
