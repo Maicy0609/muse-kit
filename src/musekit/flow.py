@@ -878,7 +878,15 @@ class MuseFlow:
                     return "failed"
                 self._say(f"[profile] 已提交资料（{step}）")
             else:  # consent
-                button = ops.button_matching(scope, ops.CONTINUE_RE)
+                button = None
+                for _ in range(8):
+                    btn_scope = self._scope(page)
+                    button = ops.button_matching(btn_scope, ops.CONTINUE_RE)
+                    if button is None:
+                        button = self._account_choice(btn_scope)
+                    if button is not None:
+                        break
+                    page.wait_for_timeout(1500)
                 if button is None or not ops.click_human(page, button):
                     return "failed"
                 self._say("[consent] 已点继续")
@@ -888,6 +896,24 @@ class MuseFlow:
                 self._say("[profile] 出现风控提示（拒绝新建账号）")
                 return "risk"
         return "timeout"
+
+    @staticmethod
+    def _account_choice(scope: Scope) -> Locator | None:
+        """「Continue with your Meta Account」页的账号卡片按钮。"""
+        # aria-label 是 "Sign up as <邮箱>"，页面加载中是转圈状态
+
+        for selector in (
+            'button[data-pel-click="login_aymh_card_click"]',
+            'button[aria-label^="Sign up as"]',
+            'button[aria-label*="@"]',
+        ):
+            try:
+                loc = scope.locator(selector).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:  # noqa: BLE001
+                continue
+        return None
 
     def _proxy_back(self, page: Page) -> bool:
         """点网页代理（shifter）顶栏的「后退」按钮；不是浏览器后退、不要刷新。
