@@ -137,6 +137,30 @@ def ensure_fp_profile(src: str, name: str, region: str = "") -> Profile | None:
     return dict(created)
 
 
+def _fix_downloads(ctx: BrowserContext) -> None:
+    """修正 Playwright 的下载行为：默认会把文件存成 GUID 临时名（没扩展名）。
+
+    用 CDP 覆盖成 Chrome 原生行为——保留原始文件名，存到系统「下载」目录。
+    """
+    target = pathlib.Path.home() / "Downloads"
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    browser = ctx.browser
+    if browser is None:
+        return
+    try:
+        cdp = browser.new_browser_cdp_session()
+        cdp.send(
+            "Browser.setDownloadBehavior",
+            {"behavior": "allow", "downloadPath": str(target), "eventsEnabled": False},
+        )
+        cdp.detach()
+    except Exception:  # noqa: BLE001 - 老版本/受限环境没有 CDP 也不影响开窗口
+        pass
+
+
 def _launch_fp(
     pw: Playwright, profile: Profile, settings: Settings, headless: bool
 ) -> tuple[BrowserContext, dict[str, Any]]:
@@ -180,6 +204,7 @@ def _launch_fp(
         ignore_default_args=["--enable-automation", "--disable-extensions"],
     )
     ctx.add_init_script(modules.init.build_init_script(profile, hidden))
+    _fix_downloads(ctx)
     meta: dict[str, Any] = {
         "profile": profile["name"],
         "country": profile["network"]["country"],
@@ -221,6 +246,7 @@ def _launch_plain(
         locale="en-US",
         args=args,
     )
+    _fix_downloads(ctx)
     meta: dict[str, Any] = {
         "profile": name,
         "proxy": proxy or "tun/direct",
